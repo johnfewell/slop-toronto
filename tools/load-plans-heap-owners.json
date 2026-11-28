@@ -1,0 +1,38 @@
+{
+ "tag": "own",
+ "realHeaders": true,
+ "arms": {
+  "A": ".load/base"
+ },
+ "rounds": 1,
+ "order": "A",
+ "settings": [
+  {
+   "name": "desk",
+   "viewport": "1600x900",
+   "query": "?liveDate=2026-11-26&liveClock=2026-11-26T17:00:00Z",
+   "net": null,
+   "heapPoll": 10,
+   "gcAt": [
+    5
+   ],
+   "census": true,
+   "heap": true
+  },
+  {
+   "name": "phone",
+   "viewport": "412x915",
+   "dpr": 2.625,
+   "mobile": true,
+   "cpuThrottle": 4,
+   "query": "?quality=low&liveDate=2026-11-26&liveClock=2026-11-26T17:00:00Z",
+   "net": null,
+   "heapPoll": 10,
+   "gcAt": [
+    5
+   ],
+   "census": true,
+   "heap": true
+  }
+ ]
+}

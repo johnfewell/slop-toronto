@@ -216,6 +216,104 @@ On a teleport (`jump` in `js/traffic.js` `update`) every pedestrian is placed in
 (5 ms a frame, the jump's rules kept, only once the page is ready) took the worst frame in the 19 s after the teleport from 136 / 141 / 134 ms to 130 / 112 / 116 ms and one of the two frames over 100 ms in each run, with the rest of that frame (the new area's first render, 55 ms) still there. Three pairs, uncapped frames
 (`tools/load-plans-teleport-crowd.json`). Not worth a change in how a crowd appears; the change is in the notes of jf-qet if the new area's first render ever goes.
 
+## The heap: what holds it, what it cost, what was cut (28 November 2026, jf-ulv)
+
+The brief: the page's heap reaches 3 to 4 GB, and once per session, 15 to 55 s after ready, V8's first major collection comes with three or four frames of 100 to 150 ms. This section says what the 3 to 4 GB is, who holds it, what the freeze is made of, and what was cut.
+
+### Two numbers, not one
+
+`performance.memory.usedJSHeapSize` (what the page's own `[mem]` log line prints, and what the 3 to 4 GB was) is **the JS heap plus the memory of every array buffer** (typed arrays: vertex data, rasters, textures' CPU copies). The sampling heap profiler of PR 257 sees only the first. CDP's `Runtime.getHeapUsage` gives the two apart (`usedSize` and `backingStorageSize`), and `HeapProfiler.collectGarbage` leaves only what is alive. That is the 2.6-fold gap between the two instruments in [streaming-plan.md](streaming-plan.md): they are not measuring the same memory.
+
+| Build `d97ce8012bf8` (main `03a26491` plus the measuring tools), Mac mini, one cold start | JS heap | array buffers | together |
+|---|---|---|---|
+| Desktop at ready | 1,237 MB | 1,864 MB | **3,101 MB** (`performance.memory` read 3,098 MB) |
+| Desktop after a forced collection | 1,199 MB | 1,203 MB | **2,402 MB alive** |
+| Phone profile at ready | 604 MB | 534 MB | **1,138 MB** (`performance.memory` 1,133 MB) |
+| Phone profile after a forced collection | 588 MB | 447 MB | **1,035 MB alive** |
+
+So of the desktop's 3.1 GB at ready, **0.7 GB is garbage array buffers**: 726 MB are the CPU copies of vertex data that `releaseCpuCopies` (`js/scene-culling.js`) drops once the GPU has them, which wait in memory for the next major collection; 37 to 190 MB of the JS heap is garbage too. The rest, 2.4 GB, is alive and does not change in 60 s (1,199 MB and 1,203 MB again at +60 s: nothing leaks after ready). Between ready and the first major collection the JS heap grows 3 to 7 MB a second (1,237 to 1,546 MB in 90 s; faster in the 30 s after a teleport) and the collection takes the garbage back.
+
+### How it was measured
+
+- `tools/load-timing.mjs` settings (plans `tools/load-plans-heap-*.json`): `heapPoll` (CDP heap usage every second from ready), `gcAt` (a forced collection, with the heap before and after), `census` (`tools/buffer-census.js`: every typed array the page can reach by a path from `window.CITY` and `__CITY_APP`, after a forced collection), `gcTrace` (Chrome's trace of the collector, with the major collections' times), `afterGcJs`, and `snapshotAtMarks` (a V8 heap snapshot at a page mark, read by `tools/heapsnapshot-summary.mjs`, which streams a 2.7 GB snapshot and prints each owner by the path that reaches it). `tools/load-results-to-chart.mjs` turns a run's frames into the chart tool's input; `tools/heap-pair.sh` runs the frame-time shots of two builds interleaved.
+- **A heap snapshot of the finished page cannot be taken: it crashes the renderer.** At `init:culling` (the last phase before the shader compile) a desktop snapshot works (2.7 GB, 52 million nodes, about 5 minutes to read); from `init:compile` on, once the shader pipelines exist, taking one crashes the page on the Mac mini's Chromium, desktop and phone (four tries). So the owner table below is the page at the end of the build, before the first frame: everything the data modules built is there, the shader pipelines and the post-ready garbage are not. Where it matters the census (after ready, buffers only) and the sampling profiler (JS, at ready) fill in.
+
+### The 15 largest owners (desktop, snapshot at `init:culling`)
+
+At that moment the JS heap is 1,721 MB and the array buffers 2,551 MB (2,717 MB reachable: 1,877 MB array buffers, 338 MB in 4.6 million element arrays, 256 MB in 10.3 million objects, 199 MB in 17.8 million boxed numbers, 23 MB code, 14 MB strings). Sizes are each owner's own bytes by the first path from the page's global object that reaches them (`tools/heapsnapshot-summary.mjs`), so they add up and nothing is counted twice; "buffers" is the typed-array part.
+
+| # | Owner | MB (buffers) | What holds it | Needed after start-up? | What to do |
+|---|---|---|---|---|---|
+| 1 | The buildings' one big merged geometry (`cityBlocks.group` first child: positions, normals, colours, uvs) | 519 (518) | the vertex arrays on the CPU after the GPU has them | No | dropped at ready already; **freed at once now (PR A)** |
+| 2 | The ground, roads, street details and props, cut into cells (`scene.children[].children[]`) | 421 (400) | each cell's vertex arrays | not once on the GPU; a cell out of view is not on the GPU yet, so it keeps its copy until the camera sees it | uploaded ones freed at once (PR A); the rest is the build-by-distance work (streaming plan) |
+| 3 | The rail corridor (`railCorridor.group`) | 107 (106) | the whole corridor's meshes, made at start-up, seen only near Union | only near Union | by distance on demand (jf-xgi, the transit agent) |
+| 4 | **The front yards' jobs** (`cityBlocks.update` context `yardSubs`) | **101 (0.4)**: 3.0 million boxed numbers, 1.2 million objects, 0.6 million arrays | a closure per drawn house (35,000), each kept until the camera is within 250 m; each closure held the whole scope of the function that planned the house | the yard's plan yes, the scope no | **cut to 23 MB (PR B)** |
+| 5 | The culling cells' map (`scene.onBeforeRender` context `cullDistances`) | 98 (70) | the same meshes as #2 reached by a shorter path | | counted in #2 |
+| 6 | The tree stand-ins' instance matrices (`CITY.bakeTreeImpostors`: `instanced[].instanceMatrix`, `.geometry`, `matsNear`, `matsFar`) | 91 + 63 + 14 + 31 = **199 (all buffers)** | one matrix per tree and level, re-sorted into the instanced meshes by distance each frame | yes | left: smaller matrices (half the floats) or by distance |
+| 7 | The buildings' detail meshes (`cityBlocks.group.children[].children`) | 89 (87) | vertex arrays | not once on the GPU | freed at once (PR A) |
+| 8 | The roof cells (`cityBlocks.update` context `roofList`) | 67 (66) | the roofs' near, far and tall meshes | not once on the GPU | freed at once (PR A) |
+| 9 | The sign atlases (`uploadedTextures`) | 57 (57) | CPU copies of data textures the GPU holds | No | freed at ready already; at once now (PR A) |
+| 10 | The streetcars (`streetcars.group`) | 52 (51) | meshes of the whole network | on its routes | the transit agent |
+| 11 | The mapped signal poles' index (`CITY.mappedSignalPoleNear`) | 30 (0): 1.1 million boxed numbers | a Map of cells to arrays of pole sites | yes (the signals ask it) | left: typed arrays in a grid |
+| 12 | The pedestrian routes (`trafficSystem.pedRoutes`) | 51 (18) | cells, edge cells and tiles of sidewalk lines | yes | the traffic agent |
+| 13 | `city-config.js`'s rasters (`CITY.trailBridgeAt` context: `LOOKUP`, `DECK_GRID`, `BUILT`) | 49 (23) | block and deck lookup tables | yes | left |
+| 14 | The colliders (`cityBlocks.colliders` polygons, `controllerManager` grids) | 18 + 27 (0): 0.8 million boxed numbers | `{x, z}` objects per polygon point | yes | left: typed arrays |
+| 15 | The decoded city database (`CITY.GEO`) | 45 (0) | 0.5 million boxed numbers in the buildings' rows | yes | left; the city database by region (jf-qet) |
+
+On the phone profile (`quality=low`) the same snapshot totals 857 MB reachable (545 MB array buffers); the biggest single owner there is three.js itself (nodes, materials, objects: 240 MB in the sampling profile), then the same cells' vertex arrays, the sign atlas (19 MB), the tree stand-ins (18 MB) and the decoded database (16 MB).
+
+After ready (census, after a forced collection, buffers only): 1,203 MB alive on desktop, of which the walk reaches 996 MB by a path and 212 MB sit in module variables. The biggest of those are the vertex arrays of cells **that have never been on screen** (positions 103 MB in 314 arrays, normals 27, walk-frame data 14, and the rail corridor and streetcar meshes 130 MB), instance matrices (170 MB), the node materials' data textures (53 MB), `SkyOcclusion` (12 + 5.5 MB). Those arrays are needed again the first time the camera turns that way, which is why they cannot be dropped at ready.
+
+### What the freeze is
+
+At the downtown street, 10 runs on the mini (`tools/load-plans-heap-pr.json`, `heap-long`, `heap-gc`):
+
+- It is the first major collection after the build and it comes when the JS heap reaches about 1.6 GB (the three runs of main: 31.8, 43.0 and 47.8 s after ready; the earlier ones 15 to 55 s). It frees 400 to 500 MB of JS garbage and 1.3 GB of array buffers (2,512 MB to 1,208 MB buffers). The second major collection of the same run (161 s) frees 170 MB and costs no visible frame.
+- The collector's own pause on the main thread is 25 to 40 ms (`V8.GCFinalizeMC`; marking and sweeping run on helper threads: seven of them, 25 to 70 ms each, in the trace). The four slow frames (108, 119, 137 ms; 118, 131, 167 ms; 96, 137, 154 ms) are more than that pause: they are the frames the collection lands in, on a machine where the helper threads and the page's own work share a few cores. In the one 200 s pair (PR A below) the collection that freed 550 MB of buffers froze four frames as hard as the one that freed 1.3 GB, so the cost follows the JS heap, not the buffers.
+
+### PR A: the dropped CPU copies' memory goes at once (`js/scene-culling.js`)
+
+`releaseCpuCopies` replaced each uploaded attribute's array with an empty one; the old array stayed in memory until the next major collection. It now detaches the array's buffer (`ArrayBuffer.prototype.transfer(0)`), which frees the memory then, for an array that is the whole of its buffer and that no other attribute in the scene looks at (counted over the whole scene, not only the roots it releases). `?memAudit=1` (for the heap tools only) remembers each buffer it would detach weakly instead, and `CITY.memAuditReport()` says how many a forced collection has since taken: **all of them (3,537 buffers, 730 MB on desktop; 866 buffers, 159 MB on the phone profile; 0 alive)**, so nothing else held the dropped copies and detaching them changes nothing but when the memory goes. The live heap after a collection is the same with and without the change (main 1,267 + 1,207 MB at 60 s, PR A 1,221 + 1,210 MB after its first collection at 120 s).
+
+Paired downtown runs on the Mac mini (`tools/load-plans-heap-pr.json`, A = main `03a26491` build `d97ce8012bf8`, B = PR A build `46b75d282049`; interleaved A B in each job; uncapped frames; teleported to the downtown street as ready; the mini was shared with production transcription, so the ready times are 30 to 39 s, not the 23 s of an idle mini):
+
+| Round | JS heap + buffers at ready, main | PR A | First major collection after ready, main (frames over 80 ms in it) | PR A, in 90 s |
+|---|---|---|---|---|
+| 1 | 1,393 + 2,347 = 3,740 MB | 1,391 + 1,597 = 2,988 MB | 31.8 s (108, 119, 137 ms) | none |
+| 2 | 1,396 + 2,322 = 3,718 MB | 1,313 + 1,140 = 2,452 MB | 43.0 s (96, 137, 154 ms) | none |
+| 3 | 1,374 + 2,325 = 3,699 MB | 1,381 + 1,546 = 2,927 MB | 40.7 s (108, 119, 123, 101 ms) | none |
+| long (200 s) | | | 47.8 s (118, 131, 167 ms), then 161 s with none | **110 s (209, 145, 125, 157 ms)** |
+
+- **Memory at ready: 3,719 MB to 2,789 MB on average (-930 MB, 25%).** The headline number `performance.memory` reports at the end of a frame-time capture: 3,677 to 2,832 MB (round 1), 3,598 to 2,769 MB (round 2). Phone profile: 1,157 to 1,029 MB at ready (-128 MB, 11%: 159 MB of buffers freed at once).
+- **The freeze is not gone: it moved.** In every round of main the first major collection came 32 to 48 s after ready and froze three or four frames; with PR A none came in the first 90 s, and in the 200 s run it came at 110 s and froze four frames as hard (209 ms against 167). A later first collection means the 100 to 150 ms frames are not there for the first minute and a half of a session, which is when most of them were seen (the downtown stutter was found at 15 to 55 s); it does not mean the collection is cheaper. The freeze follows the JS heap (about 1.6 GB reached), not the array buffers.
+- **At +60 s PR A reads higher than main** (1,634 + 1,713 = 3.3 GB against 1,267 + 1,207 = 2.5 GB, round 3) because main has had its collection by then and PR A has not. After its own collection (120 s) it is at 1,221 + 1,210 = 2.4 GB, the same live size. The saving is the peak and the first minutes, not the steady state.
+- **Frame time is unchanged.** The 20 s capture of `tools/shots/load-frame-times.json` (the frame-time shots, A B A B, two rounds): downtown p50 19.2 / 19.0 ms before and 19.3 / 19.1 after, High Park 19.8 / 19.7 before and 19.9 / 19.7 after; p95 20.1 / 19.9 against 20.2 / 20.0 downtown, 20.7 / 20.6 against 20.8 / 20.7 in the park; no frame over 50 ms in any of the eight. The 90 s uncapped runs: downtown p50 16.2 ms before and 15.8 after (`docs/images/heap-freed-at-once-frame-downtown.png`: the collection's freeze at 31.8 s in main, none in PR A; `docs/images/heap-freed-at-once-frame-downtown-200s.png`: the 200 s pair, main's at 47.8 s and PR A's at 110 s).
+- **The picture is the same.** The downtown and High Park stills (`docs/images/heap-freed-at-once-still-downtown-before.png`, `-after.png`) differ only in the cars and people the page places at random: between two runs of the same build 15% of the channel values differ (9.4% by more than 24 of 255), between main and PR A 11% (4.8%), the same in High Park (9.7% against 10.8%).
+- **Time to ready is not worse.** On the idle mini: 23.1 and 23.9 s (main), 23.4 s (PR A) desktop; 37.0 and 37.9 s, 36.8 s on the phone profile. In the shared-mini pairs above A and B are 33.9 / 36.0, 39.4 / 29.7 and 36.4 / 38.9 s: inside the noise.
+- Tests: `tests/release-cpu-copies.test.mjs` gains a test (a released copy's buffer is detached; one that another attribute or a view shares is not). `npm test`: 1,917 tests, 1,907 pass, 0 fail, 10 skipped (unchanged skips).
+
+### What is left
+
+- **The first major collection still freezes four frames, now at about 110 s instead of 30 to 50 s.** What would remove it is a smaller live JS heap (13 million small objects: 17.8 million boxed numbers, 10 million objects, 4.6 million arrays), which is the colliders, the building plans, the decoded database, the signal-pole and pedestrian indexes (rows 11 to 15 above) as typed arrays, and the city built by area (the streaming plan), not an earlier collection: V8 cannot be asked to collect from a page, and a 400 MB `ArrayBuffer` made to push external-memory pressure did not start one in the one try (laptop, contended).
+- Rows 3, 10 and 12 (rail corridor, streetcars, pedestrian routes) are the transit and traffic agent's (jf-xgi): by distance on demand would take 200 MB of buffers and 50 MB of objects out of the start-up.
+- Geometry that has never been on screen (600 MB on desktop) waits on the CPU until the camera sees it; the cure is not building it until then.
+- Instanced matrices (the tree stand-ins' 199 MB, street instances 170 MB) are rewritten every few frames and cannot be dropped; half-size matrices would halve them.
+- The release runs at ready and 15 s later; a cell the camera first sees after that keeps its copy. A sweep every few seconds over only the not-yet-released attributes would keep a long session from filling the heap with them.
+
+### PR B: the front yards' closures hold what they need (`js/building-draw.js`, `js/front-yards.js`)
+
+Owner 4 above. `planHouse` hands `planYard` a curb finder (`edgeAt`) written as an arrow function inside `planHouse`, so every house's kept yard job held `planHouse`'s whole scope (the outline, its edges, the input record, every inner function), and `planYard`'s own scope kept the lidar's full hedge and shrub list. 35,000 houses keep these until the camera comes within 250 m. The curb finder is now made by a module-level `yardEdgeAt(edgeDist, F)` that holds only the two things it uses, and `planYard` clears `ctx.veg` once it has taken the hedges and shrubs it needs. The yard's output is unchanged (same seeds, same code).
+
+Snapshot at `init:culling`, desktop, before and after: that owner **100.7 MB to 22.8 MB** (heap numbers 2.99 million to 0.47 million, objects 1.2 million to 0.31 million, arrays 0.62 million to 0.13 million); the page 2,717 to 2,639 MB reachable, 52.2 to 45.8 million nodes (-12%). Three paired cold runs on the idle Mac mini (`tools/load-plans-heap-yard-pair.json`, A = PR A, B = this PR, interleaved), JS heap alive after a forced collection at 5 s / 60 s:
+
+| Round | Desktop A | Desktop B | Ready A / B | Phone A / B |
+|---|---|---|---|---|
+| 1 | 1,198.1 / 1,197.9 MB | 1,120.0 / 1,119.6 MB | 23.0 / 22.9 s | 587.4 / 587.6 MB, 36.6 / 36.4 s |
+| 2 | 1,197.9 / 1,197.6 MB | 1,120.2 / 1,120.0 MB | 24.3 / 24.5 s | 587.4 / 587.5 MB, 36.7 / 37.1 s |
+| 3 | 1,198.1 / 1,197.9 MB | 1,120.1 / 1,119.7 MB | 23.3 / 22.9 s | 587.3 / 587.7 MB, 37.3 / 37.0 s |
+
+**-78 MB of live JS heap (6.5%) on desktop, every round, no change in time to ready; the phone profile draws no yards, so no change.** The same house views before and after (`tools/shots/front-yards-look.json`, five Rosedale, Annex and Cabbagetown streets, `docs/images/heap-yard-closures-still-roxborough-before.png` and `-after.png`): 1.2 to 8.4% of channel values differ, 0.1 to 1.0% by more than 24 of 255, all of it the pedestrians and cars the page places at random; the yards, hedges, walls and shrubs are the same. Fewer boxed numbers and objects also means less for each major collection to mark; the freeze itself is not changed by this alone (it is PR A's section).
+
 ## The traffic and the transit layer after the first frame (jf-xgi, 28 November 2026)
 
 The page is ready without the road network, the cars' and people's logic, the parked cars, the road works, the crossing signals, the streetcars, the buses, the rail

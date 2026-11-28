@@ -259,6 +259,11 @@ function clipBack(rUV, d) {
 const areaUV = (pts) => { let a = 0; for (let i = 0, j = pts.length - 1; i < pts.length; j = i++) a += pts[j][0] * pts[i][1] - pts[i][0] * pts[j][1]; return a / 2; };
 const weightedStoreys = (st, r) => (typeof st === 'number' ? st : weighted(st, r));
 
+// The curb finder the yard keeps (js/front-yards.js ctx.edgeAt), made out here so that it holds the road-edge function and the frame and nothing else: an arrow
+// written inside planHouse held planHouse's whole scope (the outline, its edges, the input record, every inner function) for each of the 35,000 houses whose yard
+// is kept until the camera comes near (jf-ulv: 100 MB of the heap at start-up)
+function yardEdgeAt(edgeDist, F) { return edgeDist ? (uu, vv) => edgeDist(...F.xz(uu, vv)) : null; }
+
 /**
  * Plans one house. Input:
  *   preset, id (the record's durable id), groupId (the joined group's: a semi's halves, a row's houses share it),
@@ -694,7 +699,7 @@ export function planHouse(inp) {
       for (const v of vestibules) avoid.push([v.c - v.vw / 2 - 0.1, v.c + v.vw / 2 + 0.1]);
       for (const q of stoops) avoid.push([q.c - q.sw / 2 - 0.1, q.c + q.sw / 2 + 0.1]);
       for (const q of porticoes) avoid.push([q.c - q.w / 2 - 0.1, q.c + q.w / 2 + 0.1]);
-      yard = planYard({ F, id, y0, u0, u1, partyL, partyR, yd, lotW, extra, edgeAt: inp.edgeDist ? (uu, vv) => inp.edgeDist(...F.xz(uu, vv)) : null, gap: [c - 0.7, c + 0.7], avoid, drive, style: inp.yard.style || 'rosedale', canopy: inp.yard.canopy, veg: inp.yard.veg, lift: inp.yard.lift || 0, brickRgb, lin, steps: porch ? { c, depth: porch.depth } : null });
+      yard = planYard({ F, id, y0, u0, u1, partyL, partyR, yd, lotW, extra, edgeAt: yardEdgeAt(inp.edgeDist, F), gap: [c - 0.7, c + 0.7], avoid, drive, style: inp.yard.style || 'rosedale', canopy: inp.yard.canopy, veg: inp.yard.veg, lift: inp.yard.lift || 0, brickRgb, lin, steps: porch ? { c, depth: porch.depth } : null });
       stats.yards = 1;
     }
   }

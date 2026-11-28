@@ -1,0 +1,13 @@
+{
+ "tag": "audit",
+ "realHeaders": true,
+ "arms": { "B": ".load/new1" },
+ "rounds": 1,
+ "order": "B",
+ "settings": [
+  { "name": "desk-audit", "viewport": "1600x900", "query": "?memAudit=1&liveDate=2026-11-26&liveClock=2026-11-26T17:00:00Z", "net": null, "gcAt": [20], "heapPoll": 25,
+    "afterGcJs": "JSON.stringify(window.CITY.memAuditReport())" },
+  { "name": "phone-audit", "viewport": "412x915", "dpr": 2.625, "mobile": true, "cpuThrottle": 4, "query": "?quality=low&memAudit=1&liveDate=2026-11-26&liveClock=2026-11-26T17:00:00Z", "net": null, "gcAt": [20], "heapPoll": 25,
+    "afterGcJs": "JSON.stringify(window.CITY.memAuditReport())" }
+ ]
+}

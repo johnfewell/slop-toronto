@@ -1,0 +1,11 @@
+{
+ "tag": "yp",
+ "realHeaders": true,
+ "arms": { "A": ".load/new1", "B": ".load/new2" },
+ "rounds": 1,
+ "order": "AB",
+ "settings": [
+  { "name": "desk", "viewport": "1600x900", "query": "?liveDate=2026-11-26&liveClock=2026-11-26T17:00:00Z", "net": null, "heapPoll": 62, "gcAt": [5, 60] },
+  { "name": "phone", "viewport": "412x915", "dpr": 2.625, "mobile": true, "cpuThrottle": 4, "query": "?quality=low&liveDate=2026-11-26&liveClock=2026-11-26T17:00:00Z", "net": null, "heapPoll": 62, "gcAt": [5, 60] }
+ ]
+}

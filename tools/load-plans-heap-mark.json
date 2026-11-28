@@ -1,0 +1,53 @@
+{
+ "tag": "snapN",
+ "realHeaders": true,
+ "arms": {
+  "A": ".load/base"
+ },
+ "rounds": 1,
+ "order": "A",
+ "settings": [
+  {
+   "name": "deskC",
+   "viewport": "1600x900",
+   "query": "?liveDate=2026-11-26&liveClock=2026-11-26T17:00:00Z",
+   "net": null,
+   "snapshotAtMarks": [
+    "init:culling"
+   ]
+  },
+  {
+   "name": "deskP",
+   "viewport": "1600x900",
+   "query": "?liveDate=2026-11-26&liveClock=2026-11-26T17:00:00Z",
+   "net": null,
+   "snapshotAtMarks": [
+    "init:compile"
+   ]
+  },
+  {
+   "name": "phoneC",
+   "viewport": "412x915",
+   "dpr": 2.625,
+   "mobile": true,
+   "cpuThrottle": 4,
+   "query": "?quality=low&liveDate=2026-11-26&liveClock=2026-11-26T17:00:00Z",
+   "net": null,
+   "snapshotAtMarks": [
+    "init:culling"
+   ]
+  },
+  {
+   "name": "phoneP",
+   "viewport": "412x915",
+   "dpr": 2.625,
+   "mobile": true,
+   "cpuThrottle": 4,
+   "query": "?quality=low&liveDate=2026-11-26&liveClock=2026-11-26T17:00:00Z",
+   "net": null,
+   "snapshotAtMarks": [
+    "init:compile"
+   ]
+  }
+ ]
+}

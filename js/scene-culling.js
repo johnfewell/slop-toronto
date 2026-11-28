@@ -1067,20 +1067,52 @@ function updateSceneCulling(cameraPosition) {
 // or 1 after computeVertexNormals; not instanced, not storage, static usage) that the WebGPU backend has already uploaded; the array becomes an empty one
 // of the same type (the pipelines read its type, the draws its count). Bounds are computed first (frustum culling
 // computes them lazily from the array). Canvases & data textures already uploaded shrink the same way. Returns MB freed
+//
+// The old array's memory goes at once (freeArray), not at the next major collection: 700 MB of dropped copies used to wait in the heap until V8's
+// first major collection, 15 to 55 s after ready, and freeing them then is the 100 to 150 ms freeze of three or four frames (jf-ulv).
 function gpuOnlyRaycast() {} // (released: nothing to test the ray against on the CPU)
+
+// Detaches an array's buffer (ArrayBuffer.prototype.transfer(0): the memory is freed now, whoever still held the array sees it empty) when the array is
+// the whole of its buffer and `shared` says no other array looks at that buffer. Returns the bytes freed
+// (?memAudit=1, for the heap tools only: nothing is detached; each buffer that would have been is remembered weakly, and CITY.memAudit() says how many of them a
+// collection has since taken. All of them, when nothing else holds the dropped copies, which is what makes detaching them safe)
+const memAudit = typeof location !== 'undefined' && /[?&]memAudit=1\b/.test(location.search);
+const auditRefs = [];
+function freeArray(arr, shared) {
+  if (!arr || !arr.buffer || typeof arr.buffer.transfer !== 'function' || arr.buffer.detached) return 0;
+  const b = arr.buffer;
+  if (arr.byteOffset !== 0 || arr.byteLength !== b.byteLength || shared.get(b) > 1) return 0;
+  const n = b.byteLength;
+  if (memAudit) { auditRefs.push({ ref: new WeakRef(b), n }); return 0; }
+  try { b.transfer(0); } catch { return 0; }
+  return n;
+}
+function memAuditReport() {
+  let alive = 0, aliveMB = 0, total = 0, totalMB = 0;
+  for (const r of auditRefs) { total++; totalMB += r.n; if (r.ref.deref()) { alive++; aliveMB += r.n; } }
+  return { total, totalMB: Math.round(totalMB / 1048576), alive, aliveMB: Math.round(aliveMB / 1048576) };
+}
+
 function releaseCpuCopies(renderer, roots, textures = []) {
   const backend = renderer.backend;
   if (!backend.isWebGPUBackend) return 0;
-  let bytes = 0;
+  let bytes = 0, freed = 0;
   const done = new Set();
+  const shared = new Map(); // ArrayBuffer -> how many attributes' arrays (and texture images) look at it
+  const see = (arr) => { if (arr && arr.buffer) shared.set(arr.buffer, (shared.get(arr.buffer) || 0) + 1); };
+  const counted = new Set();
+  const count = (attr) => { if (!attr || counted.has(attr)) return; counted.add(attr); if (attr.isInterleavedBufferAttribute) see(attr.data && attr.data.array); else see(attr.array); };
+  const candidates = [];
   const release = (attr) => {
     if (!attr || done.has(attr) || attr.isInterleavedBufferAttribute || attr.isInstancedBufferAttribute ||
       attr.isStorageBufferAttribute || attr.isStorageInstancedBufferAttribute || attr.version > 1 ||
       attr.usage !== THREE.StaticDrawUsage || !attr.array || attr.array.length === 0) return;
     done.add(attr);
     if (backend.get(attr).buffer === undefined) return; // not on the GPU yet: it still needs its data
-    bytes += attr.array.byteLength;
-    attr.array = new attr.array.constructor(0);
+    const old = attr.array;
+    bytes += old.byteLength;
+    attr.array = new old.constructor(0);
+    candidates.push(old);
   };
   // bounds first, for every geometry: chunks share their source's attributes (scene-culling's chunkInstancedMesh)
   const geos = [], objects = [];
@@ -1096,6 +1128,16 @@ function releaseCpuCopies(renderer, roots, textures = []) {
       objects.push(o);
     });
   }
+  // every array in the whole scene that looks at a buffer (a mesh outside the roots may share a chunk's attribute, or a view of its buffer)
+  const tops = new Set();
+  for (const root of roots) { if (!root) continue; let top = root; while (top.parent) top = top.parent; tops.add(top); }
+  for (const top of tops) {
+    top.traverse((o) => {
+      const g = o.geometry;
+      if (g && g.isBufferGeometry) { for (const name in g.attributes) count(g.attributes[name]); count(g.index); }
+      if (o.isInstancedMesh) { count(o.instanceMatrix); count(o.instanceColor); }
+    });
+  }
   for (const g of geos) {
     for (const name in g.attributes) release(g.attributes[name]);
     release(g.index);
@@ -1109,6 +1151,7 @@ function releaseCpuCopies(renderer, roots, textures = []) {
       o.raycast = gpuOnlyRaycast;
     }
   }
+  const imageArrays = [];
   for (const t of textures) {
     const img = t && t.image;
     if (!img || t.version === 0 || !backend.get(t).texture) continue;
@@ -1117,9 +1160,14 @@ function releaseCpuCopies(renderer, roots, textures = []) {
       img.width = img.height = 1; // (the texture keeps its size: three only reads the image to upload it)
     } else if (img.data && img.data.byteLength) {
       bytes += img.data.byteLength;
+      imageArrays.push(img.data);
       img.data = null;
     }
   }
+  for (const a of imageArrays) see(a);
+  for (const old of candidates) freed += freeArray(old, shared);
+  for (const a of imageArrays) freed += freeArray(a, shared);
+  releaseCpuCopies.lastFreedMB = Math.round(freed / 1048576);
   return Math.round(bytes / 1048576);
 }
 
@@ -1151,5 +1199,5 @@ function releaseCullingHold(stats) {
   stats.held = null;
 }
 
-Object.assign(window.CITY, { setupSceneCulling, updateSceneCulling, releaseCullingHold, gateEmptyInstances, SHADOW_PROXY_LAYER, releaseCpuCopies, applySnorm, computeBoundingBoxFast, computeBoundingSphereFast }); // (applySnorm, the bounds: tests/scene-culling-fast.test.mjs)
+Object.assign(window.CITY, { setupSceneCulling, updateSceneCulling, releaseCullingHold, gateEmptyInstances, SHADOW_PROXY_LAYER, releaseCpuCopies, memAuditReport, applySnorm, computeBoundingBoxFast, computeBoundingSphereFast }); // (applySnorm, the bounds: tests/scene-culling-fast.test.mjs)
 })();

@@ -2351,7 +2351,7 @@ async function initApp() {
             const mb = window.CITY.releaseCpuCopies(renderer, roots, uploadedTextures);
             if (storefrontLease && !storefrontSigns.texture.image.data) storefrontLease.update({ cpuBytes: 0 }); // (its copy went)
             const heap = performance.memory ? `, JS heap ${Math.round(performance.memory.usedJSHeapSize / 1048576)} MB` : '';
-            console.info(`[mem] released ${mb} MB of CPU copies${heap}`);
+            console.info(`[mem] released ${mb} MB of CPU copies (${window.CITY.releaseCpuCopies.lastFreedMB} MB of the memory freed at once)${heap}`);
           };
           release();
           setTimeout(release, 15000);

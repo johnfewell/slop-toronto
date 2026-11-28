@@ -386,6 +386,7 @@ export function planYard(ctx) {
   const stats = { site: { x: mid[0], z: mid[1], ox: F.out[0], oz: F.out[2], yd, style: ctx.style || 'city' }, hedges: 0, hedgeM: 0, lidarHedges: 0, lidarShrubs: 0, shrubs: 0, fence: null, beds: 0, lawn: 0, trees: 0, lamps: 0, rocks: 0, bags: 0, litter: 0 };
   const yb = y0; // (the lot line's things stand on the house's ground height, sunk SKIRT into it)
   const veg = ctx.veg || null;
+  ctx.veg = null; // (the lidar's hedges and shrubs are in `hedges` and `shrubs` below: `push` keeps this ctx, so the rest of the lidar's list would stay with every house's yard)
 
   // hedges and shrubs the lidar found, in the house's frame (u, v); the yard's zone is what the street sees: from the front of the house out to the lot line and a little beyond
   const zone = (u, v) => v < 3.5 && v > -yd - 1.6 && u > uA - 2.2 && u < uB + 2.2 && !(v > -0.4 && u > u0 - 0.3 && u < u1 + 0.3);

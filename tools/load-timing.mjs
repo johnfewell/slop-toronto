@@ -22,6 +22,7 @@ import zlib from 'node:zlib';
 import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { chromium } from 'playwright';
+import { walkSource } from './buffer-census.js';
 
 const plan = JSON.parse(fs.readFileSync(process.argv[2], 'utf8'));
 const PORT = Number(process.env.CAPTURE_PORT || 8831);
@@ -174,6 +175,7 @@ async function run(arm, s, round) {
       requestAnimationFrame(tick);
     });
     const log = [];
+    page.on('crash', () => { console.log(`[load] ${s.name}: the page CRASHED`); log.push('[crash] the page crashed'); });
     page.on('console', (m) => log.push(`[${m.type()}] ${m.text()}`));
     page.on('pageerror', (e) => log.push(`[pageerror] ${e.message}`));
     const cdp = await context.newCDPSession(page);
@@ -186,9 +188,40 @@ async function run(arm, s, round) {
     // <tag>-<setting>-r<round>-<arm>.cpuprofile; tools/cpuprofile-summary.mjs reads it (self time by function, by script, and by init phase)
     // setting.heap: true: V8's sampling heap profiler (every 64 KB allocated, only what is still alive when it is read) from the navigation to a few
     // seconds after ready: <tag>-<setting>-r<round>-<arm>.heapprofile (self size by allocation site: tools/cpuprofile-summary.mjs --heap <file>)
+    // setting.gcTrace: true: Chrome's trace of the garbage collector (categories v8, devtools.timeline, blink.user_timing) from the navigation to the end of the run; the result's
+    // `gcEvents`: [{ name, atSec (after ready), durMs, usedBeforeMB, usedAfterMB }] for every major collection and every minor one over 5 ms (usedMB: the JS heap the event reports)
+    const traceEvents = [];
+    if (s.gcTrace) {
+      cdp.on('Tracing.dataCollected', (e) => { for (const ev of e.value) if (/GC|init:/.test(ev.name)) traceEvents.push(ev); });
+      await cdp.send('Tracing.start', { categories: 'v8,devtools.timeline,blink.user_timing,disabled-by-default-v8.gc', transferMode: 'ReportEvents' });
+    }
     if (s.heap) { await cdp.send('HeapProfiler.enable'); await cdp.send('HeapProfiler.startSampling', { samplingInterval: 65536 }); }
     if (s.profile) { await cdp.send('Profiler.enable'); await cdp.send('Profiler.setSamplingInterval', { interval: 500 }); await cdp.send('Profiler.start'); }
     await page.goto(`${live ? `${live}/explore` : `https://127.0.0.1:${PORT}/explore.html`}${s.query || ''}`, { waitUntil: 'commit', timeout: 180000 });
+    // setting.snapshotAtMarks: ['init:culling', ...]: a heap snapshot (written to a file, read by tools/heapsnapshot-summary.mjs, then deleted unless LOAD_KEEP_SNAPSHOTS=1)
+    // the moment each performance mark appears, before the page is ready (a snapshot taken from 'init:compile' on, once the shader pipelines exist, crashes the renderer on the
+    // Mac mini's Chromium; at 'init:culling' every data module's own objects are all there); the result's `snapshots`
+    const snapshots = [];
+    const takeSnap = async (label) => {
+      const before = await cdp.send('Runtime.getHeapUsage');
+      const f = path.join(OUT, `${plan.tag || 'load'}-${s.name}-r${round}-${arm}-snap-${String(label).replace(/\W+/g, '_')}.heapsnapshot`);
+      fs.writeFileSync(f, '');
+      const onChunk = (e) => fs.appendFileSync(f, e.chunk);
+      cdp.on('HeapProfiler.addHeapSnapshotChunk', onChunk);
+      await cdp.send('HeapProfiler.enable').catch(() => {});
+      const t = Date.now();
+      console.log(`[load] snapshot ${label}: heap used ${(before.usedSize / 1048576).toFixed(0)} MB, buffers ${((before.backingStorageSize || 0) / 1048576).toFixed(0)} MB`);
+      try { await Promise.race([cdp.send('HeapProfiler.takeHeapSnapshot', { reportProgress: false, captureNumericValue: false }), new Promise((_, rej) => setTimeout(() => rej(new Error('snapshot took over 7 minutes')), 420000))]); }
+      finally { cdp.off('HeapProfiler.addHeapSnapshotChunk', onChunk); }
+      const after = await cdp.send('Runtime.getHeapUsage');
+      snapshots.push({ at: label, usedBeforeMB: +(before.usedSize / 1048576).toFixed(1), usedAfterMB: +(after.usedSize / 1048576).toFixed(1), backingBeforeMB: +((before.backingStorageSize || 0) / 1048576).toFixed(1), file: path.basename(f), fileMB: Math.round(fs.statSync(f).size / 1048576), tookSec: Math.round((Date.now() - t) / 1000) });
+    };
+    const markWatch = (s.snapshotAtMarks || []).length ? (async () => {
+      for (const m of s.snapshotAtMarks) {
+        await page.waitForFunction((n) => performance.getEntriesByName(n).length > 0, m, { timeout: 300000, polling: 50 });
+        await takeSnap(m);
+      }
+    })().catch((e) => console.log(`[load] snapshot failed: ${e.message.split('\n')[0]}`)) : null;
     const handle = await page.waitForFunction(() => window.__CITY_APP?.ready && performance.now(), null, { timeout: 300000, polling: 50 });
     const readyMs = Math.round(await handle.jsonValue());
     if (s.profile) {
@@ -203,6 +236,11 @@ async function run(arm, s, round) {
       const { profile: hp } = await cdp.send('HeapProfiler.getSamplingProfile');
       fs.writeFileSync(path.join(OUT, `${plan.tag || 'load'}-${s.name}-r${round}-${arm}.heapprofile`), JSON.stringify(hp));
     }
+    // setting.heapPoll: <seconds>: CDP Runtime.getHeapUsage every second from ready (used and total JS heap, the array buffers' backing stores) for that long,
+    // written in the result as heapUsage: [[seconds after ready, used MB, total MB, backing-store MB], ...]; with tailSec the poll runs through the tail
+    const heapUsage = []; let heapTimer = null; const readyAt = Date.now();
+    const sampleHeap = async () => { try { const u = await cdp.send('Runtime.getHeapUsage'); heapUsage.push([+((Date.now() - readyAt) / 1000).toFixed(1), +(u.usedSize / 1048576).toFixed(1), +(u.totalSize / 1048576).toFixed(1), +((u.backingStorageSize || 0) / 1048576).toFixed(1)]); } catch {} };
+    if (s.heapPoll) { await sampleHeap(); heapTimer = setInterval(sampleHeap, 1000); }
     if (s.readyJs) await page.evaluate(s.readyJs); // (setting.readyJs: run once the page is ready, e.g. a teleport to the street the frame-time shots use)
     const timing = await page.evaluate(() => {
       const res = performance.getEntriesByType('resource');
@@ -234,6 +272,38 @@ async function run(arm, s, round) {
         fs.writeFileSync(path.join(OUT, `${plan.tag || 'load'}-${s.name}-r${round}-${arm}.tail.cpuprofile`), JSON.stringify(prof));
       }
     }
+    if (s.heapPoll) { const rest = s.heapPoll * 1000 - (Date.now() - readyAt); if (rest > 0) await page.waitForTimeout(rest); clearInterval(heapTimer); await sampleHeap(); }
+    // setting.gcAt: [seconds after ready, ...]: a forced garbage collection (CDP HeapProfiler.collectGarbage) at each; the result's `gcs`: [{ at, usedBeforeMB, usedAfterMB, backingAfterMB }]: the live heap, with no garbage in it
+    const gcs = [], buffers = [];
+    // setting.census: after each forced collection, the typed arrays and array buffers the page can reach by path (tools/buffer-census.js), in the result's `buffers`
+    const census = () => page.evaluate(`(${walkSource})({ minBytes: 65536 })`).catch((e) => ({ error: e.message.split('\n')[0] }));
+    for (const at of s.gcAt || []) {
+      const rest = at * 1000 - (Date.now() - readyAt); if (rest > 0) await page.waitForTimeout(rest);
+      const b = await cdp.send('Runtime.getHeapUsage'); await cdp.send('HeapProfiler.enable').catch(() => {}); const t = Date.now(); await cdp.send('HeapProfiler.collectGarbage'); const a = await cdp.send('Runtime.getHeapUsage');
+      gcs.push({ at, usedBeforeMB: +(b.usedSize / 1048576).toFixed(1), usedAfterMB: +(a.usedSize / 1048576).toFixed(1), totalAfterMB: +(a.totalSize / 1048576).toFixed(1), backingAfterMB: +((a.backingStorageSize || 0) / 1048576).toFixed(1), tookMs: Date.now() - t });
+      if (s.census) { const r = await census(); buffers.push({ at, backingMB: gcs[gcs.length - 1].backingAfterMB, ...(r || { error: 'census failed' }) }); }
+    }
+    // setting.afterGcJs: a page expression evaluated after the last forced collection (gcAt); its value is the result's `afterGc`
+    const afterGc = s.afterGcJs && (s.gcAt || []).length ? (await page.waitForTimeout(1500), await page.evaluate(s.afterGcJs)) : undefined;
+    if (markWatch) await markWatch;
+    for (const sn of snapshots) {
+      const f = path.join(OUT, sn.file);
+      try {
+        execFileSync('node', ['--max-old-space-size=12288', path.join(path.dirname(new URL(import.meta.url).pathname), 'heapsnapshot-summary.mjs'), f, '--json', f.replace(/\.heapsnapshot$/, '.summary.json'), ...(s.snapshotArgs || [])], { stdio: ['ignore', 'ignore', 'inherit'], maxBuffer: 1 << 28 });
+        sn.summary = path.basename(f).replace(/\.heapsnapshot$/, '.summary.json');
+      } catch (e) { sn.summaryError = e.message.split('\n')[0]; }
+      if (!process.env.LOAD_KEEP_SNAPSHOTS) fs.rmSync(f, { force: true });
+    }
+    let gcEvents = null;
+    if (s.gcTrace) {
+      const done = new Promise((res) => cdp.once('Tracing.tracingComplete', res));
+      await cdp.send('Tracing.end'); await done;
+      const gpuMark = traceEvents.find((e) => e.name === 'init:gpu');
+      const t0 = gpuMark ? gpuMark.ts : null;
+      gcEvents = traceEvents.filter((e) => e.ph === 'X' && /GC/.test(e.name) && e.dur >= (/^MajorGC$|Finalize/.test(e.name) ? 0 : 4000))
+        .map((e) => ({ name: e.name, atSec: t0 === null ? null : +((e.ts - t0) / 1e6).toFixed(2), durMs: +(e.dur / 1000).toFixed(1), usedBeforeMB: e.args?.usedHeapSizeBefore != null ? +(e.args.usedHeapSizeBefore / 1048576).toFixed(0) : undefined, usedAfterMB: e.args?.usedHeapSizeAfter != null ? +(e.args.usedHeapSizeAfter / 1048576).toFixed(0) : undefined }))
+        .sort((a, b) => (a.atSec ?? 0) - (b.atSec ?? 0));
+    }
     // a picture a few seconds after ready (what the player first sees, and whether anything still being fetched has arrived)
     await page.waitForTimeout(plan.shotDelayMs ?? 4000);
     await page.screenshot({ path: path.join(OUT, `${plan.tag || 'load'}-${s.name}-r${round}-${arm}.png`) }).catch(() => {});
@@ -244,7 +314,7 @@ async function run(arm, s, round) {
     }
     const errors = log.filter((l) => l.startsWith('[error]') || l.startsWith('[pageerror]'));
     fs.writeFileSync(path.join(OUT, `${plan.tag || 'load'}-${s.name}-r${round}-${arm}.console.log`), log.join('\n') + '\n');
-    return { arm, setting: s.name, round, readyMs, ...(frames ? { frames } : {}), ...(loaf ? { loaf } : {}), ...(probe !== undefined ? { probe } : {}), ...timing, errors: errors.length, errorSample: errors.slice(0, 5), served304: served.filter((x) => x.endsWith('(304)')).length };
+    return { arm, setting: s.name, round, readyMs, ...(frames ? { frames } : {}), ...(loaf ? { loaf } : {}), ...(probe !== undefined ? { probe } : {}), ...(heapUsage.length ? { heapUsage } : {}), ...(gcs.length ? { gcs } : {}), ...(afterGc !== undefined ? { afterGc } : {}), ...(gcEvents ? { gcEvents } : {}), ...(buffers.length ? { buffers } : {}), ...(snapshots.length ? { snapshots } : {}), ...timing, errors: errors.length, errorSample: errors.slice(0, 5), served304: served.filter((x) => x.endsWith('(304)')).length };
   } finally {
     await browser.close();
     if (profile) fs.rmSync(profile, { recursive: true, force: true });
