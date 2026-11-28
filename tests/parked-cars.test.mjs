@@ -320,7 +320,7 @@ test('the parked cars load after the traffic; their data comes in the binary; th
   assert.ok(+hi.parkedCars >= 10775 && +mid.parkedCars < +hi.parkedCars && +lo.parkedCars < +mid.parkedCars, 'fewer on the phone tiers');
   assert.ok(+lo.parkedFar < +hi.parkedFar && +lo.parkedNear < +hi.parkedNear);
   assert.equal(lo.parkedShadows, 'false', 'no parked car shadows on the phone tier');
-  assert.match(read('js/main.js'), /buildParkedCars\(scene, trafficSystem\.network/);
+  assert.match(read('js/main.js'), /buildParkedCars(?:Steps)?\(lateStage, network/); // (built after the first frame, on the road network the traffic made: js/late-build.js)
   assert.match(read('js/traffic.js'), /network\.parkedAt && network\.parkedAt\(x, z/);
 });
 

@@ -1,0 +1,19 @@
+{
+ "tag": "late0",
+ "realHeaders": true,
+ "arms": {
+  "B": ".load/late"
+ },
+ "rounds": 1,
+ "order": "B",
+ "settings": [
+  {
+   "name": "desk-late0",
+   "viewport": "1600x900",
+   "query": "?late=0&liveDate=2026-11-26&liveClock=2026-11-26T17:00:00Z",
+   "net": null,
+   "tailSec": 15,
+   "probe": "(async () => { await new Promise((r) => setTimeout(r, 4000)); const a = window.__CITY_APP; return JSON.stringify({ built: a.late.built, log: a.late.log, failed: a.late.failed, network: !!(a.trafficSystem.network), cars: a.trafficSystem.cars.filter((c) => c.edge).length, buses: !!a.transitBuses, streetcars: a.streetcars && a.streetcars.cars.length, rail: !!a.railCorridor }); })()"
+  }
+ ]
+}

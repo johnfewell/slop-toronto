@@ -107,7 +107,16 @@ function stopForTexture() {
   return tex;
 }
 
+// Built in steps (a generator that yields every few crossings: asking for each one's tracks builds them) for the page's late build, js/late-build.js;
+// `buildPedestrianSignals` runs it through
 function buildPedestrianSignals(scene, traffic, signalClock) {
+  const steps = buildPedestrianSignalsSteps(scene, traffic, signalClock);
+  let r;
+  do r = steps.next(); while (!r.done);
+  return r.value;
+}
+
+function* buildPedestrianSignalsSteps(scene, traffic, signalClock) {
   const group = new THREE.Group();
   group.name = 'PedestrianSignals';
   const { network, pedRoutes } = traffic;
@@ -161,8 +170,10 @@ function buildPedestrianSignals(scene, traffic, signalClock) {
 
   // 1. Junction crosswalks: a head at both ends of each side's crossing, beside it (the junction side of it)
   let crosswalkHeads = 0;
+  yield 'nodes';
   for (const n of network.nodes) {
     if (!n.signal || !n.walkP) continue;
+    yield 'node';
     const bySide = new Map();
     for (const t of pedRoutes.across(n)) (bySide.get(t.side) || bySide.set(t.side, []).get(t.side)).push(t);
     for (const [side, tracks] of bySide) {
@@ -197,7 +208,9 @@ function buildPedestrianSignals(scene, traffic, signalClock) {
   const signTex = crossoverTexture(), stopTex = stopForTexture();
   const signs = [], stopSigns = [], lamps = [], lampInfo = [];
   let midHeads = 0, crossovers = 0;
+  yield 'mid';
   for (const c of network.midCrossings) {
+    yield 'mid';
     const tracks = pedRoutes.acrossMid(c);
     const ux = c.ux, uz = c.uz, L = c.half + 2;
     const dx = -uz, dz = ux; // along the road
@@ -319,6 +332,7 @@ function buildPedestrianSignals(scene, traffic, signalClock) {
     for (let i = 0; i < a.count; i++) a.setX(i, u0 + a.getX(i) * 0.5);
     return g.translate(0, y, 0.104);
   };
+  yield 'geometry';
   const pedLensGeo = mergeGeometries([aspect(0, 0.17), aspect(0.5, -0.17)]);
   const HEAD_W = 0.4, HEAD_H = 1.12, HEAD_D = 0.28, LENS_R = 0.145, LENS_Y = [0.36, 0, -0.36];
   const carHousingGeo = new THREE.BoxGeometry(HEAD_W, HEAD_H, HEAD_D).toNonIndexed();
@@ -361,5 +375,5 @@ function buildPedestrianSignals(scene, traffic, signalClock) {
   return { group, colliders };
 }
 
-Object.assign(window.CITY, { buildPedestrianSignals });
+Object.assign(window.CITY, { buildPedestrianSignals, buildPedestrianSignalsSteps });
 })();

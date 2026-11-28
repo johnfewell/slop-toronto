@@ -16,7 +16,7 @@ const C = context.window.CITY;
 const { LIGHT, LIGHT_SIGNAL, MISC } = C.POLE_TYPES;
 const PM = C.poleModels;
 const streetcarsSource = fs.readFileSync(new URL('../js/streetcars.js', import.meta.url), 'utf8');
-const stringTramSpans = new Function(`${streetcarsSource.slice(streetcarsSource.indexOf('const SPAN_HANG'), streetcarsSource.indexOf('function buildTrackwork'))}; return stringTramSpans;`)();
+const stringTramSpans = new Function(`${streetcarsSource.slice(streetcarsSource.indexOf('const SPAN_HANG'), streetcarsSource.indexOf('function* buildTrackwork'))}; return stringTramSpans;`)();
 
 const { sites } = C.mappedPoleSites(C.POLES, C);
 const tram = sites.filter((s) => s.tram);
@@ -189,5 +189,5 @@ test('the poles on every tier, their span wires too (in the contact wire\'s own 
   assert.doesNotMatch(steel, /QUALITY/);
   assert.match(details, /trolley: \(\) => PM\.trolleyPoleGeometry/);
   // streetcars.js strings them into the contact wire's tiles: no draws of their own
-  assert.match(streetcarsSource, /stringTramSpans\(window\.CITY\.tramSpanSites \|\| \[\], contact, \(x, z, \.\.\.seg\) => tileOf\(x, z\)\.wire\.push\(\.\.\.seg\)\)/);
+  assert.match(streetcarsSource, /stringTramSpansSteps\(window\.CITY\.tramSpanSites \|\| \[\], contact, \(x, z, \.\.\.seg\) => tileOf\(x, z\)\.wire\.push\(\.\.\.seg\)\)/);
 });

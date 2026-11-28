@@ -158,7 +158,15 @@ function segDistToBox(ax, az, bx, bz, cx, cz, tx, tz, hl, hw) {
  * Builds the parked cars. `network`: road-network.js's (edges & lanes, for the audit); `patioColliders`: the CaféTO
  * patios' colliders (a car on one is left out). Returns { group, colliders, update(camera), parkedAt(x, z, pad), stats }.
  */
-function buildParkedCars(scene, network, { patioColliders = [] } = {}) {
+// Built in steps (a generator that yields every few hundred cars) for the page's late build, js/late-build.js; `buildParkedCars` runs it through
+function buildParkedCars(scene, network, options) {
+  const steps = buildParkedCarsSteps(scene, network, options);
+  let r;
+  do r = steps.next(); while (!r.done);
+  return r.value;
+}
+
+function* buildParkedCarsSteps(scene, network, { patioColliders = [] } = {}) {
   const t0 = performance.now();
   const DATA = window.CITY.PARKED_CARS;
   const off = new URLSearchParams(location.search).get('parked') === '0';
@@ -182,7 +190,10 @@ function buildParkedCars(scene, network, { patioColliders = [] } = {}) {
 
   // 2. the audit: the lanes the traffic actually drives (road-network.js edges), the patios actually built
   const LG = 24, laneGrid = new Map();
+  yield 'lanes';
+  let edgesSeen = 0;
   for (const e of network?.edges || []) {
+    if (++edgesSeen % 800 === 0) yield 'lanes';
     // (the lane lines from a little before the stop line back to the far end's: where a car could ever be)
     for (const o of e.lanes) {
       const ax = e.x0 + e.rx * o, az = e.z0 + e.rz * o, bx = ax + e.dx * e.span, bz = az + e.dz * e.span;
@@ -198,7 +209,9 @@ function buildParkedCars(scene, network, { patioColliders = [] } = {}) {
   }
   const patioBoxes = patioColliders.filter((c) => c.obb);
   const cars = [];
+  let rowsSeen = 0;
   for (const r of rows) {
+    if (++rowsSeen % 500 === 0) yield 'rows';
     const kind = KINDS[r[F.kind]];
     const spec = BODY_SPECS[kind];
     if (!spec) continue;
@@ -233,6 +246,7 @@ function buildParkedCars(scene, network, { patioColliders = [] } = {}) {
   }
   stats.kept = cars.length;
 
+  yield 'colliders';
   // 3. colliders: a turned box each, as tall as the body (the walkers & riders meet it, the car is stopped by it)
   const { boxCollider } = window.CITY.WorldCollision;
   const colliders = cars.map((c) => {
@@ -273,6 +287,7 @@ function buildParkedCars(scene, network, { patioColliders = [] } = {}) {
   const meshes = {};
   const shadowSize = {};
   for (const kind of KINDS) {
+    yield 'meshes';
     const spec = BODY_SPECS[kind];
     if (!spec || !counts[kind]) continue;
     const n = counts[kind];
@@ -304,7 +319,10 @@ function buildParkedCars(scene, network, { patioColliders = [] } = {}) {
 
   // each car's matrices, once
   const dummy = new THREE.Object3D();
+  yield 'matrices';
+  let carsSeen = 0;
   for (const c of cars) {
+    if (++carsSeen % 1500 === 0) yield 'matrices';
     dummy.position.set(c.x, 0, c.z);
     dummy.rotation.set(0, c.yaw, 0);
     dummy.scale.set(1, 1, 1);
@@ -402,5 +420,5 @@ function buildParkedCars(scene, network, { patioColliders = [] } = {}) {
   return { group, colliders, update, parkedAt, stats, cars };
 }
 
-Object.assign(window.CITY, { buildParkedCars });
+Object.assign(window.CITY, { buildParkedCars, buildParkedCarsSteps });
 })();

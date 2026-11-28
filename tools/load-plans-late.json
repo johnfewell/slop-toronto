@@ -1,0 +1,50 @@
+{
+ "tag": "late",
+ "realHeaders": true,
+ "arms": {
+  "A": ".load/base",
+  "B": ".load/late"
+ },
+ "rounds": 1,
+ "order": "AB",
+ "settings": [
+  {
+   "name": "desk-cold",
+   "viewport": "1600x900",
+   "query": "?liveDate=2026-11-26&liveClock=2026-11-26T17:00:00Z",
+   "net": null,
+   "tailSec": 45,
+   "probe": "(async () => { const L = window.__CITY_APP && window.__CITY_APP.late; if (L && L.done) await Promise.race([L.done, new Promise((r) => setTimeout(r, 120000))]); return JSON.stringify(L ? { built: L.built, ms: L.ms, log: L.log, failed: L.failed, slow: L.build.slow, timings: L.build.timings, stats: L.build.stats } : { none: true }); })()"
+  },
+  {
+   "name": "phone-cold",
+   "viewport": "412x915",
+   "dpr": 2.625,
+   "mobile": true,
+   "cpuThrottle": 4,
+   "query": "?quality=low&liveDate=2026-11-26&liveClock=2026-11-26T17:00:00Z",
+   "net": null,
+   "tailSec": 60,
+   "probe": "(async () => { const L = window.__CITY_APP && window.__CITY_APP.late; if (L && L.done) await Promise.race([L.done, new Promise((r) => setTimeout(r, 180000))]); return JSON.stringify(L ? { built: L.built, ms: L.ms, log: L.log, failed: L.failed, slow: L.build.slow, timings: L.build.timings, stats: L.build.stats } : { none: true }); })()"
+  },
+  {
+   "name": "desk-compile",
+   "viewport": "1600x900",
+   "query": "?liveDate=2026-11-26&liveClock=2026-11-26T17:00:00Z&compilelog=1",
+   "net": null,
+   "tailSec": 30,
+   "probe": "(async () => { await new Promise((r) => setTimeout(r, 6000)); const L = window.__CITY_APP.compileLog || []; const late = window.__CITY_APP.late; if (late && late.done) await Promise.race([late.done, new Promise((r) => setTimeout(r, 120000))]); return JSON.stringify(L.filter((e) => e.ready && e.ms >= 3).slice(0, 80)); })()"
+  },
+  {
+   "name": "phone-compile",
+   "viewport": "412x915",
+   "dpr": 2.625,
+   "mobile": true,
+   "cpuThrottle": 4,
+   "query": "?quality=low&liveDate=2026-11-26&liveClock=2026-11-26T17:00:00Z&compilelog=1",
+   "net": null,
+   "tailSec": 45,
+   "probe": "(async () => { await new Promise((r) => setTimeout(r, 6000)); const L = window.__CITY_APP.compileLog || []; const late = window.__CITY_APP.late; if (late && late.done) await Promise.race([late.done, new Promise((r) => setTimeout(r, 120000))]); return JSON.stringify(L.filter((e) => e.ready && e.ms >= 3).slice(0, 80)); })()"
+  }
+ ]
+}

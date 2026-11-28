@@ -13,12 +13,21 @@
 
 const { TRANSIT } = window.CITY;
 
+// Built in steps (a generator that yields between the routes' matching) for the page's late build, js/late-build.js; `createTransitBuses` runs it through
 function createTransitBuses(traffic) {
+  const steps = createTransitBusesSteps(traffic);
+  let r;
+  do r = steps.next(); while (!r.done);
+  return r.value;
+}
+
+function* createTransitBusesSteps(traffic) {
   const pats = TRANSIT ? TRANSIT.ofType(3) : [];
   if (!traffic || !traffic.setBusRouter || !traffic.network || !pats.length) return null;
   const { edges } = traffic.network;
   const t0 = performance.now();
 
+  yield 'grid';
   // links by 40 m cells (each in every cell its length passes)
   const CELL = 40;
   const grid = new Map();
@@ -40,7 +49,7 @@ function createTransitBuses(traffic) {
   // more up on a deck (the Gardiner over Lake Shore); the cheapest chain of moves (Dijkstra) from a link on the line
   // near its start to one near its end, never going far back along it.
   const REACH = 120, LC = 40;
-  function match(pat) {
+  function* match(pat) {
     const S = [];
     for (let i = 0; i + 1 < pat.pts.length; i++) {
       const a = pat.pts[i], b = pat.pts[i + 1];
@@ -106,6 +115,7 @@ function createTransitBuses(traffic) {
     const cand = new Map();
     const seen = new Set();
     for (let j = 0; j < S.length; j += 3) {
+      if (j % 30 === 0) yield 'cand';
       const p = S[j];
       const gx = Math.floor(p.x / CELL), gz = Math.floor(p.z / CELL);
       for (let a = -R; a <= R; a++) {
@@ -196,7 +206,9 @@ function createTransitBuses(traffic) {
         }
       }
       let goal = null, far = null, reached = -1;
+      let popped = 0;
       while (heap.length) {
+        if (++popped % 400 === 0) yield 'dijkstra';
         const [d, e] = pop();
         if (d > dist.get(e)) continue;
         const c = cand.get(e);
@@ -240,7 +252,8 @@ function createTransitBuses(traffic) {
   const routes = [];
   const failed = [], cut = [];
   for (const pat of pats) {
-    const pieces = match(pat);
+    yield 'route';
+    const pieces = yield* match(pat);
     if (!pieces || !pieces.length) {
       failed.push(`${pat.sign[0]} (${match.why})`);
       continue;
@@ -271,6 +284,7 @@ function createTransitBuses(traffic) {
       routes.push({ pat, links, cum, len, stops, sign: pat.sign, signRow: 0, buses: [], clock: 0, headway: Infinity, base: { links, stops, cum, len } });
     }
   }
+  yield 'signs';
   const signs = TRANSIT.busSigns('busSign');
   for (const r of routes) r.signRow = signs ? signs.rowOf(r.sign) : 0;
 
@@ -548,5 +562,5 @@ function createTransitBuses(traffic) {
   return { routes, update, simulate, liveBuses, reroute, detours };
 }
 
-Object.assign(window.CITY, { createTransitBuses });
+Object.assign(window.CITY, { createTransitBuses, createTransitBusesSteps });
 })();

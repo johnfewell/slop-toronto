@@ -123,7 +123,45 @@ const clamp = (x, lo, hi) => Math.max(lo, Math.min(hi, x));
 // (`pedestrian`: { obstacles: the solid street furniture the walkers' lines go round, pedestrian-routes.js; detours:
 // false for the former dropped lines, ?peddetours=0; walks: the City's sidewalks the lines follow, sidewalkWalkIndex,
 // null (?pedwalks=0) for the fixed lanes })
+// The traffic system is built in steps, so that the page can build it a few milliseconds a frame after the first frame
+// (js/late-build.js, docs/start-up-load.md): `createTrafficSystemSteps` is a generator that yields between its parts and inside
+// the loops that take longest, and returns the system; `createTrafficSystem` runs it to the end (the tests, and any caller that
+// has no frame to protect). `pedestrian.into` is an object whose `cars`, `buses` and `peds` arrays the system fills in place
+// (the audio, the map and the rides hold those arrays before the system exists), and `pedestrian.lights` the headlight and
+// police-light pools, which the page makes at the start (a light added after the pipelines are built would make every pipeline again).
 function createTrafficSystem(scene, sidewalks, obstacles, pedestrian = {}) {
+  const steps = createTrafficSystemSteps(scene, sidewalks, obstacles, pedestrian);
+  let r;
+  do r = steps.next(); while (!r.done);
+  return r.value;
+}
+
+// The headlight pool and the police lights' pool (of the clustered lights), made once and handed to the system
+function createTrafficLights() {
+  const group = new THREE.Group();
+  group.name = 'TrafficClusteredLights';
+  const size = 2 * Math.round(48 * window.CITY.QUALITY.lightPool);
+  const headlightPool = [];
+  for (let i = 0; i < size; i++) {
+    const spot = createVehicleHeadlight();
+    spot.position.set(0, -1000, 0);
+    spot.target.position.set(0, -1001, 0);
+    group.add(spot, spot.target);
+    headlightPool.push(spot);
+  }
+  // Red & blue flashes from the light bars of the nearest police cruisers
+  const policeSize = Math.round(6 * window.CITY.QUALITY.lightPool);
+  const policeLightPool = [];
+  for (let i = 0; i < policeSize; i++) {
+    const pt = new THREE.PointLight(0xff1828, 0, 12.0, 1.25);
+    pt.position.set(0, -1000, 0);
+    group.add(pt);
+    policeLightPool.push(pt);
+  }
+  return { group, headlightPool, policeLightPool };
+}
+
+function* createTrafficSystemSteps(scene, sidewalks, obstacles, pedestrian = {}) {
   // (js/rocketbox-pedestrians.js: walkers near the camera are drawn as Rocketbox avatars; null with ?rocketbox=0)
   const _rocketboxHook = window.CITY.rocketbox || null;
   const group = new THREE.Group();
@@ -146,9 +184,358 @@ function createTrafficSystem(scene, sidewalks, obstacles, pedestrian = {}) {
   const contactShadowMat = createContactShadowMaterial();
 
   // =========================================================================
+  // 1. 3D LOFTED TAXIS, SEDANS & SUVS (200 VEHICLES)
+  // =========================================================================
+  function createVehicle(bus, half, halfWidth, axle, driver, v0) {
+    return {
+      bus, half, halfWidth, axle, driver, v0,
+      edge: null, lane: 0, s: 0, speed: 0, acc: 0, gap: Infinity, leaderSpeed: 0,
+      move: null, out: 0, conn: null, cs: 0, trail: null, commit: null, claimed: false, yielding: false, yieldAt: 0,
+      wait: 0, laneTimer: Math.random() * 0.5,
+      dl: 0, dlv: 0, blink: 0, blinkPhase: Math.random() * 0.8,
+      // (dodging the player, react: 1 swerving in a panic, 2 steering round it; evade, the offset right of its lane
+      // centre it steers for meanwhile)
+      hug: 0, dodge: 0, evade: 0, alarm: 0, panicUntil: 0, panicAcc: 0, reaction: 0.6 + Math.random() * 0.4, passCheck: 0,
+      passSpeed: PASS_SPEED,
+      x: 0, z: 0, prevX: 0, prevZ: 0, tx: 0, tz: 1, nose: 0, yaw: 0, yawRate: 0, steer: 0, delta: 0,
+      pitch: 0, roll: 0, pitchVel: 0, rollVel: 0, vx: 0, vz: 0, yawOffset: 0, yawVel: 0, impactTime: 0,
+      pAhead: Infinity, pRight: 0, pSpeed: 0, wheelSpin: Math.random() * Math.PI * 2
+    };
+  }
+
+  // Every body kind shares one 3D wheel model, instanced separately and scaled to the kind's wheel radius, in its own
+  // light wheel material reading each car's wheel style (mrdoob's 9cabaeb)
+  const carWheelLeftGeo = buildSteerableWheelGeo(BODY_SPECS.sedan, -1);
+  const carWheelRightGeo = buildSteerableWheelGeo(BODY_SPECS.sedan, 1);
+  const carWheelStyles = new THREE.InstancedBufferAttribute(new Float32Array(NUM_CARS * 2), 1);
+  carWheelLeftGeo.setAttribute('wheelStyle', carWheelStyles);
+  carWheelRightGeo.setAttribute('wheelStyle', carWheelStyles);
+  const carWheelMat = createCarWheelMaterial({ instanced: true });
+
+  // Toronto's street fleet: per body kind, paint and style (carStyleCode: livery, metallic, chrome / blackout trim,
+  // wheel style), handed out in turn. Taxis are white with their roof sign lit, police cruisers white sedans in livery.
+  const style = (livery, metallic, trim, wheel) => carStyleCode({ livery, metallic, trim, wheel });
+  const L = CAR_LIVERY;
+  const fleetStyles = {
+    taxi: [[0xeef0f2, style(0, 0, 0, 0)], [0xeef0f2, style(0, 0, 0, 1)]],
+    sedan: [
+      [0xc8ced4, style(0, 1, 1, 0)], // Silver
+      [0x1c2026, style(0, 1, 1, 1)], // Black
+      [0xeef0f2, style(0, 0, 0, 0)], // White
+      [0x5a5f66, style(0, 1, 0, 2)], // Grey
+      [0xb59a6a, style(0, 1, 1, 0)], // Champagne gold
+      [0x1d3557, style(0, 1, 1, 1)], // Dark blue
+      [0x6e1f24, style(0, 1, 0, 0)], // Wine
+      [0xe6eaef, style(L.TWO_TONE, 1, 2, 2)] // Pearl white, black roof
+    ],
+    suv: [
+      [0x16191e, style(0, 1, 2, 3)], // Black (blackout)
+      [0xf0f3f7, style(0, 1, 1, 0)], // Pearl white
+      [0xbec6cf, style(0, 1, 1, 1)], // Silver
+      [0x3a434d, style(0, 1, 0, 2)], // Slate grey
+      [0xa88d5e, style(0, 1, 1, 0)], // Gold
+      [0x8f1c22, style(L.TWO_TONE, 1, 2, 2)], // Red, black roof
+      [0x2b3b4f, style(0, 1, 0, 1)] // Steel blue
+    ],
+    minivan: [
+      [0xf0f2f5, style(0, 1, 1, 0)], // Pearl white
+      [0xaab2bb, style(0, 1, 0, 1)], // Silver
+      [0x4a5058, style(0, 1, 0, 2)], // Steel grey
+      [0x1a1d22, style(0, 1, 2, 3)], // Black
+      [0x26354f, style(0, 1, 1, 0)], // Dark blue
+      [0x5a1f24, style(0, 1, 1, 0)] // Burgundy
+    ],
+    pickup: [
+      [0x14171b, style(0, 1, 1, 1)], // Black (chrome)
+      [0xf2f3f5, style(0, 0, 1, 0)], // White (chrome)
+      [0x9da4ab, style(0, 1, 0, 2)], // Silver
+      [0x3d434a, style(0, 1, 2, 3)], // Charcoal (blackout)
+      [0x8f1a1d, style(0, 0, 2, 3)], // Red (blackout)
+      [0x1e2f4f, style(0, 1, 1, 1)] // Dark blue
+    ],
+    // Delivery vans: mostly fleet white, some in a courier's or a utility contractor's colours (generic graphics in
+    // made-up colours, actor-models.js CAR_LIVERY), black plastic trim; never two-tone (its black roof would cover the
+    // cargo box)
+    van: [
+      [0xf4f5f6, style(0, 0, 2, 0)], // Fleet white
+      [0xf4f5f6, style(L.COURIER_TEAL, 0, 2, 0)],
+      [0xb9c0c7, style(0, 1, 2, 0)], // Silver
+      [0xf2f3f4, style(L.UTILITY, 0, 2, 3)],
+      [0xf4f5f6, style(L.COURIER_ORANGE, 0, 2, 3)],
+      [0xf0f1f2, style(0, 0, 2, 3)], // Fleet white, dark wheels
+      [0xf4f5f6, style(L.COURIER_TEAL, 0, 2, 3)],
+      [0x15181c, style(0, 1, 2, 3)], // Black
+      [0xf4f5f6, style(L.COURIER_ORANGE, 0, 2, 0)],
+      [0xf2f3f4, style(L.UTILITY, 0, 2, 0)]
+    ]
+  };
+  const policeWhite = new THREE.Color(0xf6f9fc);
+  const policeStyle = style(L.POLICE, 0, 2, 3);
+
+  yield 'volumes';
+  const cars = pedestrian.into?.cars || [];
+  const counts = Object.fromEntries(Object.keys(CAR_KINDS).map((kind) => [kind, 0]));
+  let policeCount = 0;
+
+  for (let i = 0; i < NUM_CARS; i++) {
+    if (i % 40 === 39) yield 'cars';
+    const { isPolice, bodyType } = fleetBody(i);
+    let col;
+    let carStyle;
+    if (isPolice) {
+      col = policeWhite;
+      carStyle = policeStyle;
+      policeCount++;
+    } else {
+      const palette = fleetStyles[bodyType];
+      const [hex, s] = palette[counts[bodyType] % palette.length];
+      col = new THREE.Color(hex);
+      carStyle = s;
+    }
+    counts[bodyType]++;
+
+    const kind = CAR_KINDS[bodyType];
+    const car = createVehicle(false, kind.half, kind.halfWidth, kind.axle, CAR_DRIVER, 10 + (i % 5) * 0.9);
+    // paint as float32 values, so renderCar() can tell whether an instance slot's paint changes by comparing
+    const paint = [Math.fround(col.r), Math.fround(col.g), Math.fround(col.b)];
+    Object.assign(car, {
+      isPolice, bodyType, paint, style: carStyle,
+      halfL: kind.halfL, mass: kind.mass, engine: kind.engine
+    });
+    cars.push(car);
+  }
+
+  // Per body kind: the full model (with separately instanced spinning wheels near the camera) and, beyond
+  // CAR_PROXY_DISTANCE, the ~250-triangle stand-in, plus the contact shadow's footprint (width, length, centre z).
+  // Instance slots are handed out every frame to the cars the camera can see (or whose shadow it may see), see
+  // renderCar(). Per-instance paint & lamp / livery state the car material reads: brake lights, left (+x) & right (-x)
+  // turn signals, style code (livery, finish, trim, wheels).
+  const bodies = {};
+  for (const kind of Object.keys(CAR_KINDS)) {
+    yield 'bodies';
+    const spec = BODY_SPECS[kind];
+    const n = Math.max(1, counts[kind]);
+    const mat = createLoftedCarMaterial(spec);
+    const lodMesh = (g) => {
+      g.setAttribute('paintColor', new THREE.InstancedBufferAttribute(new Float32Array(n * 3), 3));
+      g.setAttribute('carState', new THREE.InstancedBufferAttribute(new Float32Array(n * 4), 4));
+      return new THREE.InstancedMesh(g, mat, n);
+    };
+    const halfWidth = Math.max(...spec.halfWidth.map((p) => p[1])) + spec.archFlare;
+    bodies[kind] = {
+      near: lodMesh(buildCarGeometry(spec, false)),
+      far: lodMesh(buildCarProxyGeometry(spec)),
+      shadow: [2 * halfWidth + 0.33, spec.zFront - spec.zRear + 0.55, (spec.zFront + spec.zRear) / 2]
+    };
+  }
+  const bodyMeshes = Object.values(bodies).flatMap((b) => [b.near, b.far]);
+
+  const carWheelLeftInst = new THREE.InstancedMesh(carWheelLeftGeo, carWheelMat, NUM_CARS * 2);
+  const carWheelRightInst = new THREE.InstancedMesh(carWheelRightGeo, carWheelMat, NUM_CARS * 2);
+  carWheelRightInst.userData.sharesPipelineWith = carWheelLeftInst;
+
+  // 3D Collision Spark & Debris Particle Pool
+  const MAX_SPARKS = 120;
+  const sparkGeo = new THREE.BoxGeometry(0.038, 0.038, 0.26);
+  const sparkMat = new THREE.MeshBasicNodeMaterial({ color: 0xffc438 });
+  const sparkInst = new THREE.InstancedMesh(sparkGeo, sparkMat, MAX_SPARKS);
+  const sparks = [];
+  let sparkCursor = 0;
+  for (let s = 0; s < MAX_SPARKS; s++) {
+    sparks.push({ x: 0, y: -10, z: 0, vx: 0, vy: 0, vz: 0, life: 0, maxLife: 0.4 });
+  }
+  function spawnCollisionSparks(x, y, z, nx, nz, impactSpeed) {
+    const count = Math.min(24, Math.max(8, Math.floor(impactSpeed * 1.4)));
+    const tx = -nz;
+    const tz = nx;
+    for (let k = 0; k < count; k++) {
+      const sp = sparks[sparkCursor];
+      sparkCursor = (sparkCursor + 1) % MAX_SPARKS;
+      const spread = (Math.random() - 0.5) * 2.2;
+      const outBoost = (0.3 + Math.random() * 0.9) * Math.min(14.0, impactSpeed * 0.65);
+      const tanBoost = spread * Math.min(12.0, impactSpeed * 0.55);
+      sp.x = x + (Math.random() - 0.5) * 0.35;
+      sp.y = y + (Math.random() - 0.5) * 0.18;
+      sp.z = z + (Math.random() - 0.5) * 0.35;
+      sp.vx = nx * outBoost + tx * tanBoost;
+      sp.vy = 2.4 + Math.random() * 5.4;
+      sp.vz = nz * outBoost + tz * tanBoost;
+      sp.maxLife = 0.28 + Math.random() * 0.24;
+      sp.life = sp.maxLife;
+    }
+  }
+
+  const carShadowInst = new THREE.InstancedMesh(unitPlane, contactShadowMat, NUM_CARS);
+  carShadowInst.renderOrder = 998;
+  // Police roof light bars (the livery is painted by the sedan material from the instance's carState.w)
+  const policeLightbarInst = new THREE.InstancedMesh(buildLightbarGeometry(BODY_SPECS.sedan), createLightbarMaterial(), Math.max(1, policeCount));
+  policeLightbarInst.castShadow = true;
+
+  for (const m of bodyMeshes) m.castShadow = m.receiveShadow = true;
+  carWheelLeftInst.castShadow = carWheelLeftInst.receiveShadow = true;
+  carWheelRightInst.castShadow = carWheelRightInst.receiveShadow = true;
+
+  group.add(
+    ...bodyMeshes,
+    carWheelLeftInst,
+    carWheelRightInst,
+    sparkInst,
+    policeLightbarInst
+  );
+
+  // =========================================================================
+  // 2. LOFTED CITY BUSES (32 BUSES)
+  // =========================================================================
+  yield 'buses';
+  const busBodyGeo = buildLoftedBusBodyGeometry();
+  // Per-instance lamp state the bus material reads: brake lights, left (+x) & right (-x) turn signals (renderBus)
+  const busStates = new THREE.InstancedBufferAttribute(new Float32Array(NUM_BUSES * 4), 4);
+  busBodyGeo.setAttribute('busState', busStates);
+  // Destination signs above the windshield, by the front door & above the rear window
+  const busHeaderGeo = buildBusSignGeometry();
+
+  const busBodyMat = createLoftedBusMaterial();
+  // (the TTC's routes, transit.js: each bus its own route's sign, its row of the atlas per instance)
+  const busSigns = window.CITY.TRANSIT && window.CITY.TRANSIT.busSigns ? window.CITY.TRANSIT.busSigns('busSign') : null;
+  const busSignRows = new THREE.InstancedBufferAttribute(new Float32Array(NUM_BUSES), 1);
+  if (busSigns) busHeaderGeo.setAttribute('busSign', busSignRows);
+  const busDestMat = busSigns ? busSigns.material : new THREE.MeshBasicNodeMaterial({
+    map: createBusDestinationTexture()
+  });
+
+  const busWheelMat = createBusWheelMaterial();
+  const busBodyInst = new THREE.InstancedMesh(busBodyGeo, busBodyMat, NUM_BUSES);
+  const busHeaderInst = new THREE.InstancedMesh(busHeaderGeo, busDestMat, NUM_BUSES);
+  const busWheelLeftInst = new THREE.InstancedMesh(buildBusWheelGeo(-1), busWheelMat, NUM_BUSES * 2);
+  const busWheelRightInst = new THREE.InstancedMesh(buildBusWheelGeo(1), busWheelMat, NUM_BUSES * 2);
+  const busShadowInst = new THREE.InstancedMesh(unitPlane, contactShadowMat, NUM_BUSES);
+  busShadowInst.renderOrder = 998;
+
+  busBodyInst.castShadow = busBodyInst.receiveShadow = true;
+  busWheelLeftInst.castShadow = busWheelLeftInst.receiveShadow = true;
+  busWheelRightInst.castShadow = busWheelRightInst.receiveShadow = true;
+
+  const buses = pedestrian.into?.buses || [];
+  for (let i = 0; i < NUM_BUSES; i++) buses.push(createVehicle(true, 6.0, 1.3, 3.6, BUS_DRIVER, 8 + (i % 3)));
+  const vehicles = [...cars, ...buses];
+  group.add(busBodyInst, busHeaderInst, busWheelLeftInst, busWheelRightInst);
+
+  // =========================================================================
+  // 3. SKINNED, PROCEDURALLY ANIMATED SIDEWALK PEDESTRIANS (340 PEDESTRIANS, see pedestrians.js)
+  // =========================================================================
+  // One instanced draw per level of detail; every pedestrian has a PersonRig that plants its footsteps on the
+  // sidewalk (no sliding), with their own build, height, sex, hair, clothes and gait
+  const pedCrowd = new PersonCrowd(NUM_PEDS);
+  let _rocketbox = null;
+  const hash = (i, salt) => {
+    const v = Math.sin(i * 12.9898 + salt * 78.233) * 43758.5453;
+    return v - Math.floor(v);
+  };
+  const peds = pedestrian.into?.peds || [];
+  yield 'peds';
+  for (let i = 0; i < NUM_PEDS; i++) {
+    if (i % 20 === 19) yield 'peds';
+    const female = hash(i, 1) < 0.48;
+    const hairRoll = hash(i, 2);
+    peds.push({
+      id: i, // (stable: pedestrian-crowd.js ranks the right of way by it)
+      placed: false,
+      // pedestrian-crowd.js: the step sideways off its track (sep, eased to sepTarget; sepHome where it comes to rest),
+      // the stopping distance for the people ahead, and its place in the group waiting at a curb
+      sep: 0, sepTarget: 0, sepHold: 0, sepHome: 0, sepLock: false, blockedFor: 0, ghostUntil: 0, crowdRoom: Infinity,
+      crowdTurn: false, pushedUntil: 0, crowdNear: false, sepRoute: null, sideAt: 0, sideOk: true, sideFor: 0, spotRoute: null, spotDepth: 0, spotX: 0, spotZ: 0, face: 0, faceNow: 0,
+      crossesStreets: i % 3 === 0, // a third start at crossings (by how many cross there); everyone can use them along their route
+      x: 0,
+      z: 0,
+      ax: 0, // track: start, direction, length; position along it and walking direction
+      az: 0,
+      ux: 0,
+      uz: 1,
+      len: 1,
+      t: 0,
+      dir: 1,
+      node: null, // the intersection of its crosswalk, which side of it, where along it
+      mid: null, // (or the midblock crossing it is on: network.midCrossings)
+      clx: 0, // the crosswalk's direction (its road's lateral axis): coord is measured along it
+      clz: 1,
+      side: 0,
+      coord: 0,
+      line: 0, // its line over the crosswalk, off the centre line
+      waiting: false,
+      // (mrdoob's 35b0b84) how long after the WALK comes on this person steps off, and when that is (-1: not yet lit)
+      walkDelay: 0.2 + hash(i, 8) * 1.3,
+      walkAt: -1,
+      speed: 1.22 + (i % 5) * 0.1 + hash(i, 3) * 0.08, // preferred walking speed
+      v: 0, // current speed, easing up to it and down to stops
+      pause: 0,
+      route: null,
+      nextRoute: null,
+      nextLeg: 0,
+      goalX: 0,
+      goalZ: 0,
+      goalTime: 0,
+      restTime: 0,
+      socialTime: 0,
+      conversation: null,
+      avoidUntil: 0,
+      avoidCheck: 0,
+      avoidSpeed: 0,
+      avoidT: 0,
+      resumeDir: 0,
+      dodge: 0,
+      dodgeTarget: 0,
+      diveStart: -Infinity,
+      diveHeading: 0,
+      diveT: 0,
+      rig: new PersonRig({
+        seed: i * 1.6180339 + 0.13,
+        female,
+        scale: (female ? 0.91 : 0.97) + hash(i, 4) * 0.1,
+        girth: 0.9 + hash(i, 5) * 0.24,
+        hair: female ? (hairRoll < 0.68 ? 1 : 0.3 + hairRoll * 0.25) : hairRoll < 0.08 ? 1 : hairRoll * 0.35,
+        armSwing: 0.75 + hash(i, 6) * 0.5,
+        stride: 0.94 + hash(i, 7) * 0.12
+      })
+    });
+  }
+  group.add(...pedCrowd.meshes);
+  if (_rocketboxHook) _rocketboxHook.attach(group, peds);
+
+  // Add vehicle contact shadows last + pre-allocated Clustered SpotLight / PointLight pools
+  group.add(carShadowInst, busShadowInst);
+
+  const HEADLIGHT_POOL_SIZE = 2 * Math.round(48 * window.CITY.QUALITY.lightPool); // (the pool's size, createTrafficLights)
+  const MAX_LIGHT_DIST = 115;
+  const MAX_LIGHT_DIST_SQ = MAX_LIGHT_DIST * MAX_LIGHT_DIST;
+  const DUAL_BEAM_DIST_SQ = 96 * 96;
+  const DUAL_BEAM_MAX_VEHICLES = 44;
+
+  const lightPools = pedestrian.lights || createTrafficLights();
+  const trafficLightsGroup = lightPools.group;
+  if (!trafficLightsGroup.parent) group.add(trafficLightsGroup);
+  const headlightPool = lightPools.headlightPool;
+  const policeLightPool = lightPools.policeLightPool;
+  const POLICE_LIGHT_POOL_SIZE = policeLightPool.length;
+
+  // Nothing shows until it has been placed
+  const carInstances = [...bodyMeshes, carWheelLeftInst, carWheelRightInst, policeLightbarInst, carShadowInst];
+  const busInstances = [busBodyInst, busHeaderInst, busWheelLeftInst, busWheelRightInst, busShadowInst];
+  for (const inst of [...carInstances, ...busInstances, sparkInst]) {
+    inst.frustumCulled = false;
+    for (let i = 0; i < inst.count; i++) inst.setMatrixAt(i, zero);
+  }
+
+  scene.add(group);
+
+  // The cars, buses and people above (their meshes, materials and lights) are the part of the system that is drawn, so they are made
+  // with the rest of the city and their pipelines compiled with it; the road network and everything that works on it comes after this
+  // point. A caller that builds the system after the first frame stops here (the yield) and goes on later (js/late-build.js).
+  yield 'visuals';
+  // =========================================================================
   // 0. ROAD NETWORK
   // =========================================================================
-  const network = buildRoadNetwork(sidewalks, obstacles);
+  const network = window.CITY.buildRoadNetworkSteps ? yield* window.CITY.buildRoadNetworkSteps(sidewalks, obstacles) : buildRoadNetwork(sidewalks, obstacles);
+  yield 'network';
   const { nodes, edges, connector, curvePoint } = network;
 
   // Sides of an intersection (road-network.js step 9): a grid intersection's are 0 east, 1 west, 2 south, 3 north;
@@ -156,6 +543,7 @@ function createTrafficSystem(scene, sidewalks, obstacles, pedestrian = {}) {
   // crosswalk: along its road's lateral axis (x across north-south roads, z across east-west ones)
   const laneCoord = (e, i) => (e.sx + e.rx * e.lanes[i]) * e.clx + (e.sz + e.rz * e.lanes[i]) * e.clz;
 
+  yield 'nodes';
   for (const n of nodes) {
     n.box = new Array(n.groupCount).fill(0); // vehicles crossing it from each road (group: on the grid avenue 0, street 1)
     n.crossing = new Array(n.sideCount).fill(0); // vehicles crossing (or about to cross) the crosswalk on each side
@@ -252,6 +640,7 @@ function createTrafficSystem(scene, sidewalks, obstacles, pedestrian = {}) {
     (conflicts ? console.error : console.info)(`[signals] ${nodesChecked} signalised nodes: ${conflicts} with crossing roads in the same phase (${movedRoads} roads moved to a phase of their own)`);
   }
 
+  yield 'signals';
   // Traffic volumes (js/toronto-traffic-data.js, the City's counts): every edge's vehicles per hour its way at the hour
   // of the day (setHour: the time-of-day buttons). They set how many cars the streets around the player hold (a
   // street's flow over the speed traffic makes along it, queues & all), the streets cars appear on, and the way they
@@ -289,7 +678,10 @@ function createTrafficSystem(scene, sidewalks, obstacles, pedestrian = {}) {
       (cells.get(k) || cells.set(k, []).get(k)).push(t);
     }
     let counted = 0;
+    yield 'turns';
+    let turnEdges = 0;
     for (const e of edges) {
+      if (++turnEdges % 300 === 0) yield 'turns';
       const n = e.to;
       let best = null, bd = 25;
       for (let a = -1; a <= 1; a++) for (let b = -1; b <= 1; b++) {
@@ -302,359 +694,6 @@ function createTrafficSystem(scene, sidewalks, obstacles, pedestrian = {}) {
     }
     console.info(`[traffic] the City's counts: ${counted} approaches with turning shares`);
   }
-
-  // =========================================================================
-  // 1. 3D LOFTED TAXIS, SEDANS & SUVS (200 VEHICLES)
-  // =========================================================================
-  function createVehicle(bus, half, halfWidth, axle, driver, v0) {
-    return {
-      bus, half, halfWidth, axle, driver, v0,
-      edge: null, lane: 0, s: 0, speed: 0, acc: 0, gap: Infinity, leaderSpeed: 0,
-      move: null, out: 0, conn: null, cs: 0, trail: null, commit: null, claimed: false, yielding: false, yieldAt: 0,
-      wait: 0, laneTimer: Math.random() * 0.5,
-      dl: 0, dlv: 0, blink: 0, blinkPhase: Math.random() * 0.8,
-      // (dodging the player, react: 1 swerving in a panic, 2 steering round it; evade, the offset right of its lane
-      // centre it steers for meanwhile)
-      hug: 0, dodge: 0, evade: 0, alarm: 0, panicUntil: 0, panicAcc: 0, reaction: 0.6 + Math.random() * 0.4, passCheck: 0,
-      passSpeed: PASS_SPEED,
-      x: 0, z: 0, prevX: 0, prevZ: 0, tx: 0, tz: 1, nose: 0, yaw: 0, yawRate: 0, steer: 0, delta: 0,
-      pitch: 0, roll: 0, pitchVel: 0, rollVel: 0, vx: 0, vz: 0, yawOffset: 0, yawVel: 0, impactTime: 0,
-      pAhead: Infinity, pRight: 0, pSpeed: 0, wheelSpin: Math.random() * Math.PI * 2
-    };
-  }
-
-  // Every body kind shares one 3D wheel model, instanced separately and scaled to the kind's wheel radius, in its own
-  // light wheel material reading each car's wheel style (mrdoob's 9cabaeb)
-  const carWheelLeftGeo = buildSteerableWheelGeo(BODY_SPECS.sedan, -1);
-  const carWheelRightGeo = buildSteerableWheelGeo(BODY_SPECS.sedan, 1);
-  const carWheelStyles = new THREE.InstancedBufferAttribute(new Float32Array(NUM_CARS * 2), 1);
-  carWheelLeftGeo.setAttribute('wheelStyle', carWheelStyles);
-  carWheelRightGeo.setAttribute('wheelStyle', carWheelStyles);
-  const carWheelMat = createCarWheelMaterial({ instanced: true });
-
-  // Toronto's street fleet: per body kind, paint and style (carStyleCode: livery, metallic, chrome / blackout trim,
-  // wheel style), handed out in turn. Taxis are white with their roof sign lit, police cruisers white sedans in livery.
-  const style = (livery, metallic, trim, wheel) => carStyleCode({ livery, metallic, trim, wheel });
-  const L = CAR_LIVERY;
-  const fleetStyles = {
-    taxi: [[0xeef0f2, style(0, 0, 0, 0)], [0xeef0f2, style(0, 0, 0, 1)]],
-    sedan: [
-      [0xc8ced4, style(0, 1, 1, 0)], // Silver
-      [0x1c2026, style(0, 1, 1, 1)], // Black
-      [0xeef0f2, style(0, 0, 0, 0)], // White
-      [0x5a5f66, style(0, 1, 0, 2)], // Grey
-      [0xb59a6a, style(0, 1, 1, 0)], // Champagne gold
-      [0x1d3557, style(0, 1, 1, 1)], // Dark blue
-      [0x6e1f24, style(0, 1, 0, 0)], // Wine
-      [0xe6eaef, style(L.TWO_TONE, 1, 2, 2)] // Pearl white, black roof
-    ],
-    suv: [
-      [0x16191e, style(0, 1, 2, 3)], // Black (blackout)
-      [0xf0f3f7, style(0, 1, 1, 0)], // Pearl white
-      [0xbec6cf, style(0, 1, 1, 1)], // Silver
-      [0x3a434d, style(0, 1, 0, 2)], // Slate grey
-      [0xa88d5e, style(0, 1, 1, 0)], // Gold
-      [0x8f1c22, style(L.TWO_TONE, 1, 2, 2)], // Red, black roof
-      [0x2b3b4f, style(0, 1, 0, 1)] // Steel blue
-    ],
-    minivan: [
-      [0xf0f2f5, style(0, 1, 1, 0)], // Pearl white
-      [0xaab2bb, style(0, 1, 0, 1)], // Silver
-      [0x4a5058, style(0, 1, 0, 2)], // Steel grey
-      [0x1a1d22, style(0, 1, 2, 3)], // Black
-      [0x26354f, style(0, 1, 1, 0)], // Dark blue
-      [0x5a1f24, style(0, 1, 1, 0)] // Burgundy
-    ],
-    pickup: [
-      [0x14171b, style(0, 1, 1, 1)], // Black (chrome)
-      [0xf2f3f5, style(0, 0, 1, 0)], // White (chrome)
-      [0x9da4ab, style(0, 1, 0, 2)], // Silver
-      [0x3d434a, style(0, 1, 2, 3)], // Charcoal (blackout)
-      [0x8f1a1d, style(0, 0, 2, 3)], // Red (blackout)
-      [0x1e2f4f, style(0, 1, 1, 1)] // Dark blue
-    ],
-    // Delivery vans: mostly fleet white, some in a courier's or a utility contractor's colours (generic graphics in
-    // made-up colours, actor-models.js CAR_LIVERY), black plastic trim; never two-tone (its black roof would cover the
-    // cargo box)
-    van: [
-      [0xf4f5f6, style(0, 0, 2, 0)], // Fleet white
-      [0xf4f5f6, style(L.COURIER_TEAL, 0, 2, 0)],
-      [0xb9c0c7, style(0, 1, 2, 0)], // Silver
-      [0xf2f3f4, style(L.UTILITY, 0, 2, 3)],
-      [0xf4f5f6, style(L.COURIER_ORANGE, 0, 2, 3)],
-      [0xf0f1f2, style(0, 0, 2, 3)], // Fleet white, dark wheels
-      [0xf4f5f6, style(L.COURIER_TEAL, 0, 2, 3)],
-      [0x15181c, style(0, 1, 2, 3)], // Black
-      [0xf4f5f6, style(L.COURIER_ORANGE, 0, 2, 0)],
-      [0xf2f3f4, style(L.UTILITY, 0, 2, 0)]
-    ]
-  };
-  const policeWhite = new THREE.Color(0xf6f9fc);
-  const policeStyle = style(L.POLICE, 0, 2, 3);
-
-  const cars = [];
-  const counts = Object.fromEntries(Object.keys(CAR_KINDS).map((kind) => [kind, 0]));
-  let policeCount = 0;
-
-  for (let i = 0; i < NUM_CARS; i++) {
-    const { isPolice, bodyType } = fleetBody(i);
-    let col;
-    let carStyle;
-    if (isPolice) {
-      col = policeWhite;
-      carStyle = policeStyle;
-      policeCount++;
-    } else {
-      const palette = fleetStyles[bodyType];
-      const [hex, s] = palette[counts[bodyType] % palette.length];
-      col = new THREE.Color(hex);
-      carStyle = s;
-    }
-    counts[bodyType]++;
-
-    const kind = CAR_KINDS[bodyType];
-    const car = createVehicle(false, kind.half, kind.halfWidth, kind.axle, CAR_DRIVER, 10 + (i % 5) * 0.9);
-    // paint as float32 values, so renderCar() can tell whether an instance slot's paint changes by comparing
-    const paint = [Math.fround(col.r), Math.fround(col.g), Math.fround(col.b)];
-    Object.assign(car, {
-      isPolice, bodyType, paint, style: carStyle,
-      halfL: kind.halfL, mass: kind.mass, engine: kind.engine
-    });
-    cars.push(car);
-  }
-
-  // Per body kind: the full model (with separately instanced spinning wheels near the camera) and, beyond
-  // CAR_PROXY_DISTANCE, the ~250-triangle stand-in, plus the contact shadow's footprint (width, length, centre z).
-  // Instance slots are handed out every frame to the cars the camera can see (or whose shadow it may see), see
-  // renderCar(). Per-instance paint & lamp / livery state the car material reads: brake lights, left (+x) & right (-x)
-  // turn signals, style code (livery, finish, trim, wheels).
-  const bodies = {};
-  for (const kind of Object.keys(CAR_KINDS)) {
-    const spec = BODY_SPECS[kind];
-    const n = Math.max(1, counts[kind]);
-    const mat = createLoftedCarMaterial(spec);
-    const lodMesh = (g) => {
-      g.setAttribute('paintColor', new THREE.InstancedBufferAttribute(new Float32Array(n * 3), 3));
-      g.setAttribute('carState', new THREE.InstancedBufferAttribute(new Float32Array(n * 4), 4));
-      return new THREE.InstancedMesh(g, mat, n);
-    };
-    const halfWidth = Math.max(...spec.halfWidth.map((p) => p[1])) + spec.archFlare;
-    bodies[kind] = {
-      near: lodMesh(buildCarGeometry(spec, false)),
-      far: lodMesh(buildCarProxyGeometry(spec)),
-      shadow: [2 * halfWidth + 0.33, spec.zFront - spec.zRear + 0.55, (spec.zFront + spec.zRear) / 2]
-    };
-  }
-  const bodyMeshes = Object.values(bodies).flatMap((b) => [b.near, b.far]);
-
-  const carWheelLeftInst = new THREE.InstancedMesh(carWheelLeftGeo, carWheelMat, NUM_CARS * 2);
-  const carWheelRightInst = new THREE.InstancedMesh(carWheelRightGeo, carWheelMat, NUM_CARS * 2);
-  carWheelRightInst.userData.sharesPipelineWith = carWheelLeftInst;
-
-  // 3D Collision Spark & Debris Particle Pool
-  const MAX_SPARKS = 120;
-  const sparkGeo = new THREE.BoxGeometry(0.038, 0.038, 0.26);
-  const sparkMat = new THREE.MeshBasicNodeMaterial({ color: 0xffc438 });
-  const sparkInst = new THREE.InstancedMesh(sparkGeo, sparkMat, MAX_SPARKS);
-  const sparks = [];
-  let sparkCursor = 0;
-  for (let s = 0; s < MAX_SPARKS; s++) {
-    sparks.push({ x: 0, y: -10, z: 0, vx: 0, vy: 0, vz: 0, life: 0, maxLife: 0.4 });
-  }
-  function spawnCollisionSparks(x, y, z, nx, nz, impactSpeed) {
-    const count = Math.min(24, Math.max(8, Math.floor(impactSpeed * 1.4)));
-    const tx = -nz;
-    const tz = nx;
-    for (let k = 0; k < count; k++) {
-      const sp = sparks[sparkCursor];
-      sparkCursor = (sparkCursor + 1) % MAX_SPARKS;
-      const spread = (Math.random() - 0.5) * 2.2;
-      const outBoost = (0.3 + Math.random() * 0.9) * Math.min(14.0, impactSpeed * 0.65);
-      const tanBoost = spread * Math.min(12.0, impactSpeed * 0.55);
-      sp.x = x + (Math.random() - 0.5) * 0.35;
-      sp.y = y + (Math.random() - 0.5) * 0.18;
-      sp.z = z + (Math.random() - 0.5) * 0.35;
-      sp.vx = nx * outBoost + tx * tanBoost;
-      sp.vy = 2.4 + Math.random() * 5.4;
-      sp.vz = nz * outBoost + tz * tanBoost;
-      sp.maxLife = 0.28 + Math.random() * 0.24;
-      sp.life = sp.maxLife;
-    }
-  }
-
-  const carShadowInst = new THREE.InstancedMesh(unitPlane, contactShadowMat, NUM_CARS);
-  carShadowInst.renderOrder = 998;
-  // Police roof light bars (the livery is painted by the sedan material from the instance's carState.w)
-  const policeLightbarInst = new THREE.InstancedMesh(buildLightbarGeometry(BODY_SPECS.sedan), createLightbarMaterial(), Math.max(1, policeCount));
-  policeLightbarInst.castShadow = true;
-
-  for (const m of bodyMeshes) m.castShadow = m.receiveShadow = true;
-  carWheelLeftInst.castShadow = carWheelLeftInst.receiveShadow = true;
-  carWheelRightInst.castShadow = carWheelRightInst.receiveShadow = true;
-
-  group.add(
-    ...bodyMeshes,
-    carWheelLeftInst,
-    carWheelRightInst,
-    sparkInst,
-    policeLightbarInst
-  );
-
-  // =========================================================================
-  // 2. LOFTED CITY BUSES (32 BUSES)
-  // =========================================================================
-  const busBodyGeo = buildLoftedBusBodyGeometry();
-  // Per-instance lamp state the bus material reads: brake lights, left (+x) & right (-x) turn signals (renderBus)
-  const busStates = new THREE.InstancedBufferAttribute(new Float32Array(NUM_BUSES * 4), 4);
-  busBodyGeo.setAttribute('busState', busStates);
-  // Destination signs above the windshield, by the front door & above the rear window
-  const busHeaderGeo = buildBusSignGeometry();
-
-  const busBodyMat = createLoftedBusMaterial();
-  // (the TTC's routes, transit.js: each bus its own route's sign, its row of the atlas per instance)
-  const busSigns = window.CITY.TRANSIT && window.CITY.TRANSIT.busSigns ? window.CITY.TRANSIT.busSigns('busSign') : null;
-  const busSignRows = new THREE.InstancedBufferAttribute(new Float32Array(NUM_BUSES), 1);
-  if (busSigns) busHeaderGeo.setAttribute('busSign', busSignRows);
-  const busDestMat = busSigns ? busSigns.material : new THREE.MeshBasicNodeMaterial({
-    map: createBusDestinationTexture()
-  });
-
-  const busWheelMat = createBusWheelMaterial();
-  const busBodyInst = new THREE.InstancedMesh(busBodyGeo, busBodyMat, NUM_BUSES);
-  const busHeaderInst = new THREE.InstancedMesh(busHeaderGeo, busDestMat, NUM_BUSES);
-  const busWheelLeftInst = new THREE.InstancedMesh(buildBusWheelGeo(-1), busWheelMat, NUM_BUSES * 2);
-  const busWheelRightInst = new THREE.InstancedMesh(buildBusWheelGeo(1), busWheelMat, NUM_BUSES * 2);
-  const busShadowInst = new THREE.InstancedMesh(unitPlane, contactShadowMat, NUM_BUSES);
-  busShadowInst.renderOrder = 998;
-
-  busBodyInst.castShadow = busBodyInst.receiveShadow = true;
-  busWheelLeftInst.castShadow = busWheelLeftInst.receiveShadow = true;
-  busWheelRightInst.castShadow = busWheelRightInst.receiveShadow = true;
-
-  const buses = [];
-  for (let i = 0; i < NUM_BUSES; i++) buses.push(createVehicle(true, 6.0, 1.3, 3.6, BUS_DRIVER, 8 + (i % 3)));
-  const vehicles = [...cars, ...buses];
-  group.add(busBodyInst, busHeaderInst, busWheelLeftInst, busWheelRightInst);
-
-  // =========================================================================
-  // 3. SKINNED, PROCEDURALLY ANIMATED SIDEWALK PEDESTRIANS (340 PEDESTRIANS, see pedestrians.js)
-  // =========================================================================
-  // One instanced draw per level of detail; every pedestrian has a PersonRig that plants its footsteps on the
-  // sidewalk (no sliding), with their own build, height, sex, hair, clothes and gait
-  const pedCrowd = new PersonCrowd(NUM_PEDS);
-  let _rocketbox = null;
-  const hash = (i, salt) => {
-    const v = Math.sin(i * 12.9898 + salt * 78.233) * 43758.5453;
-    return v - Math.floor(v);
-  };
-  const peds = [];
-  for (let i = 0; i < NUM_PEDS; i++) {
-    const female = hash(i, 1) < 0.48;
-    const hairRoll = hash(i, 2);
-    peds.push({
-      id: i, // (stable: pedestrian-crowd.js ranks the right of way by it)
-      placed: false,
-      // pedestrian-crowd.js: the step sideways off its track (sep, eased to sepTarget; sepHome where it comes to rest),
-      // the stopping distance for the people ahead, and its place in the group waiting at a curb
-      sep: 0, sepTarget: 0, sepHold: 0, sepHome: 0, sepLock: false, blockedFor: 0, ghostUntil: 0, crowdRoom: Infinity,
-      crowdTurn: false, pushedUntil: 0, crowdNear: false, sepRoute: null, sideAt: 0, sideOk: true, sideFor: 0, spotRoute: null, spotDepth: 0, spotX: 0, spotZ: 0, face: 0, faceNow: 0,
-      crossesStreets: i % 3 === 0, // a third start at crossings (by how many cross there); everyone can use them along their route
-      x: 0,
-      z: 0,
-      ax: 0, // track: start, direction, length; position along it and walking direction
-      az: 0,
-      ux: 0,
-      uz: 1,
-      len: 1,
-      t: 0,
-      dir: 1,
-      node: null, // the intersection of its crosswalk, which side of it, where along it
-      mid: null, // (or the midblock crossing it is on: network.midCrossings)
-      clx: 0, // the crosswalk's direction (its road's lateral axis): coord is measured along it
-      clz: 1,
-      side: 0,
-      coord: 0,
-      line: 0, // its line over the crosswalk, off the centre line
-      waiting: false,
-      // (mrdoob's 35b0b84) how long after the WALK comes on this person steps off, and when that is (-1: not yet lit)
-      walkDelay: 0.2 + hash(i, 8) * 1.3,
-      walkAt: -1,
-      speed: 1.22 + (i % 5) * 0.1 + hash(i, 3) * 0.08, // preferred walking speed
-      v: 0, // current speed, easing up to it and down to stops
-      pause: 0,
-      route: null,
-      nextRoute: null,
-      nextLeg: 0,
-      goalX: 0,
-      goalZ: 0,
-      goalTime: 0,
-      restTime: 0,
-      socialTime: 0,
-      conversation: null,
-      avoidUntil: 0,
-      avoidCheck: 0,
-      avoidSpeed: 0,
-      avoidT: 0,
-      resumeDir: 0,
-      dodge: 0,
-      dodgeTarget: 0,
-      diveStart: -Infinity,
-      diveHeading: 0,
-      diveT: 0,
-      rig: new PersonRig({
-        seed: i * 1.6180339 + 0.13,
-        female,
-        scale: (female ? 0.91 : 0.97) + hash(i, 4) * 0.1,
-        girth: 0.9 + hash(i, 5) * 0.24,
-        hair: female ? (hairRoll < 0.68 ? 1 : 0.3 + hairRoll * 0.25) : hairRoll < 0.08 ? 1 : hairRoll * 0.35,
-        armSwing: 0.75 + hash(i, 6) * 0.5,
-        stride: 0.94 + hash(i, 7) * 0.12
-      })
-    });
-  }
-  group.add(...pedCrowd.meshes);
-  if (_rocketboxHook) _rocketboxHook.attach(group, peds);
-
-  // Add vehicle contact shadows last + pre-allocated Clustered SpotLight / PointLight pools
-  group.add(carShadowInst, busShadowInst);
-
-  const HEADLIGHT_POOL_SIZE = 2 * Math.round(48 * window.CITY.QUALITY.lightPool);
-  const MAX_LIGHT_DIST = 115;
-  const MAX_LIGHT_DIST_SQ = MAX_LIGHT_DIST * MAX_LIGHT_DIST;
-  const DUAL_BEAM_DIST_SQ = 96 * 96;
-  const DUAL_BEAM_MAX_VEHICLES = 44;
-
-  const trafficLightsGroup = new THREE.Group();
-  trafficLightsGroup.name = 'TrafficClusteredLights';
-  group.add(trafficLightsGroup);
-
-  const headlightPool = [];
-  for (let i = 0; i < HEADLIGHT_POOL_SIZE; i++) {
-    const spot = createVehicleHeadlight();
-    spot.position.set(0, -1000, 0);
-    spot.target.position.set(0, -1001, 0);
-    trafficLightsGroup.add(spot, spot.target);
-    headlightPool.push(spot);
-  }
-  // Red & blue flashes from the light bars of the nearest police cruisers
-  const POLICE_LIGHT_POOL_SIZE = Math.round(6 * window.CITY.QUALITY.lightPool);
-  const policeLightPool = [];
-  for (let i = 0; i < POLICE_LIGHT_POOL_SIZE; i++) {
-    const pt = new THREE.PointLight(0xff1828, 0, 12.0, 1.25);
-    pt.position.set(0, -1000, 0);
-    trafficLightsGroup.add(pt);
-    policeLightPool.push(pt);
-  }
-
-  // Nothing shows until it has been placed
-  const carInstances = [...bodyMeshes, carWheelLeftInst, carWheelRightInst, policeLightbarInst, carShadowInst];
-  const busInstances = [busBodyInst, busHeaderInst, busWheelLeftInst, busWheelRightInst, busShadowInst];
-  for (const inst of [...carInstances, ...busInstances, sparkInst]) {
-    inst.frustumCulled = false;
-    for (let i = 0; i < inst.count; i++) inst.setMatrixAt(i, zero);
-  }
-
-  scene.add(group);
 
   // =========================================================================
   // 4. WHO IS WHERE: LANE OCCUPANCY, INTERSECTIONS, VIEW, PLAYER
@@ -2573,7 +2612,9 @@ function createTrafficSystem(scene, sidewalks, obstacles, pedestrian = {}) {
   // walkers queue at the curb; and the links that carry them round each corner onto the next
   const { blockAt, createPedestrianRoutes } = window.CITY;
   const pedRoutes = createPedestrianRoutes({ ...network, obstacles: pedestrian.obstacles || [], detours: pedestrian.detours !== false,
-    walks: pedestrian.walks || null }, blockAt);
+    walks: pedestrian.walks || null, stepped: true }, blockAt);
+  yield* pedRoutes.midSteps(); // (the midblock crossings' tracks, a few at a time)
+  yield 'routes';
   const track = { ax: 0, az: 0, ux: 0, uz: 1, len: 1, node: null, mid: null, clx: 0, clz: 1, side: 0, line: 0, route: null };
   // the crossovers' flashing lights (pedestrian-signals.js): 1 while someone waits at one or walks on it
   window.CITY.PXO_ACTIVE = (window.CITY.PXOS || []).map(() => 0);
@@ -4116,10 +4157,31 @@ function createTrafficSystem(scene, sidewalks, obstacles, pedestrian = {}) {
     updateSparks(dt);
   }
 
+  // The sidewalk lines and the crosswalk tracks of the streets round (x, z), built a few at a time: the people who appear there in the first
+  // frames would build them then (each a few milliseconds, a hundred of them in one frame). The page runs this before the first update
+  // when it builds the system after its first frame (js/late-build.js)
+  function* warmSteps(x, z, radius = NEAR_RADIUS + 10) {
+    const r2 = radius * radius;
+    for (const e of edges) {
+      // (the street's nearest point to (x, z), as refreshNear does: the streets the people will be put on)
+      const s = clamp((x - e.sx) * e.dx + (z - e.sz) * e.dz, 0, e.len);
+      const mx = e.sx + e.dx * s - x, mz = e.sz + e.dz * s - z;
+      if (mx * mx + mz * mz > r2 || (e.h0 || 0) > 2 || (e.h1 || 0) > 2) continue;
+      yield 'along';
+      yield* pedRoutes.alongSteps(e);
+    }
+    for (const n of nodes) {
+      if (!n.signal || (n.x - x) * (n.x - x) + (n.z - z) * (n.z - z) > r2) continue;
+      yield 'across';
+      pedRoutes.across(n);
+    }
+  }
+
   setHour(hour);
   return {
     group,
     update,
+    warmSteps,
     setHour, // main.js: the time of day (hours) the City's volumes are read at
     getHour: () => hour, // (roadworks.js: the hour the road works start at)
     pedRoutes, // (pedestrian-signals.js: the crosswalks people use)
@@ -4539,5 +4601,5 @@ function createHighwayTraffic(scene, lanes) {
   return { group, update, cars, lanes };
 }
 
-Object.assign(window.CITY, { createTrafficSystem, createHighwayTraffic });
+Object.assign(window.CITY, { createTrafficSystem, createTrafficSystemSteps, createTrafficLights, createHighwayTraffic });
 })();

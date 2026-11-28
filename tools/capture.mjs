@@ -235,7 +235,7 @@ if (process.env.CAPTURE_STATIC) {
   process.exit(0);
 }
 try {
-  await page.waitForFunction(() => window.__CITY_APP?.ready, null, { timeout: Number(process.env.CAPTURE_READY_TIMEOUT_MS || 240000) });
+  await page.waitForFunction((waitLate) => window.__CITY_APP?.ready && (!waitLate || !window.__CITY_APP.late || window.__CITY_APP.late.built || window.__CITY_APP.late.failed), !process.env.CAPTURE_NO_LATE_WAIT, { timeout: Number(process.env.CAPTURE_READY_TIMEOUT_MS || 240000) });
 } catch (e) {
   log.push(`[capture] not ready: ${e.message.split('\n')[0]}`);
   flush(); // (before the screenshot: a crashed page has none, and its console is the evidence)
@@ -259,7 +259,7 @@ try {
     if (s.viewport) await page.setViewportSize(s.viewport === 'default' ? { width: VW, height: VH } : s.viewport);
     if (s.reload) {
       await page.reload({ waitUntil: 'load' });
-      await page.waitForFunction(() => window.__CITY_APP?.ready, null, { timeout: Number(process.env.CAPTURE_READY_TIMEOUT_MS || 240000) });
+      await page.waitForFunction((waitLate) => window.__CITY_APP?.ready && (!waitLate || !window.__CITY_APP.late || window.__CITY_APP.late.built || window.__CITY_APP.late.failed), !process.env.CAPTURE_NO_LATE_WAIT, { timeout: Number(process.env.CAPTURE_READY_TIMEOUT_MS || 240000) });
     }
     // (tools/shots/frame-times.json: CAPTURE_FT_SECONDS / CAPTURE_FT_WAIT_FOR / CAPTURE_FT_TAIL_SECONDS override the shot's own)
     if (process.env.CAPTURE_FT_SECONDS) s.ftSeconds = Number(process.env.CAPTURE_FT_SECONDS);

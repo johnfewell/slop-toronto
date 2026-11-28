@@ -424,12 +424,20 @@ function obb(cx, cz, s, hl, hd, minY, maxY) {
 
 // After the traffic is built: any curb lane platform a traffic lane runs within a car's half width (+0.3 m) of. The
 // rules keep platforms clear of the lanes they model (road-network.js); this checks the lanes actually built.
+// (a generator that yields every few platforms for the page's late build, js/late-build.js; `auditPatioLanes` runs it through)
 function auditPatioLanes(network) {
+  const steps = auditPatioLanesSteps(network);
+  let r;
+  do r = steps.next(); while (!r.done);
+  return r.value;
+}
+function* auditPatioLanesSteps(network) {
   const stats = window.CITY.patioStats;
   if (!stats?.sites?.length || !network?.edges) return null;
   const conflicts = [];
   for (const s of stats.sites) {
     if (s.kind !== 'curb') continue;
+    yield 'patioLanes';
     const hl = s.length / 2, hd = s.depth / 2;
     for (const e of network.edges) {
       if (Math.min(e.h0 || 0, e.h1 || 0) > 2) continue;
@@ -451,6 +459,6 @@ function auditPatioLanes(network) {
   return conflicts;
 }
 
-Object.assign(window.CITY, { buildPatios, auditPatioLanes, patioTableSpots: tableSpots, patioSeason, patioBlocked, patioInputs,
+Object.assign(window.CITY, { buildPatios, auditPatioLanes, auditPatioLanesSteps, patioTableSpots: tableSpots, patioSeason, patioBlocked, patioInputs,
   patioFingerprint: fingerprintOf, builtPatioSites: builtSites, patioSiteRow: siteRow, PATIO_SITE_FIELDS: SITE_FIELDS });
 })();

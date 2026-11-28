@@ -32,7 +32,7 @@
 // island with no walk has no lines where the street has a walk across it, the fixed lanes where it has none either side
 // (a laneway, a park drive); an island the City doesn't map, and `walks: null` (?pedwalks=0), keep the fixed lanes and
 // everything else exactly as before. The crossings and midblock crossings are the road network's, unchanged.
-function createPedestrianRoutes({ walkable: roadWalkable, onSidewalk, midCrossings = [], edges = [], obstacles = [], detours = true, walks = null }, blockAt) {
+function createPedestrianRoutes({ walkable: roadWalkable, onSidewalk, midCrossings = [], edges = [], obstacles = [], detours = true, walks = null, stepped = false }, blockAt) {
   const sidewalks = new Map(), crossings = new Map(), junctions = new Map(), connections = new WeakMap();
   const CROSSWALK = window.CITY.CROSSWALK || 2.5;
   const stats = { built: 0, offIsland: 0, blocked: 0, midBuilt: 0, midOffIsland: 0, midBlocked: 0, midNoLanding: 0, blockedAt: [],
@@ -205,7 +205,15 @@ function createPedestrianRoutes({ walkable: roadWalkable, onSidewalk, midCrossin
     return { block, offsets: [inner, Math.min(inner + 1.1, lo + (hi - lo) * 0.7)] };
   }
 
+  // (a generator that yields before each of its four lines, whose detour searches are the cost, for the page's late build: `along` runs it through)
   function along(e) {
+    if (sidewalks.has(e)) return sidewalks.get(e);
+    const steps = alongSteps(e);
+    let r;
+    do r = steps.next(); while (!r.done);
+    return r.value;
+  }
+  function* alongSteps(e) {
     if (sidewalks.has(e)) return sidewalks.get(e);
     const result = [];
     sidewalks.set(e, result);
@@ -223,6 +231,7 @@ function createPedestrianRoutes({ walkable: roadWalkable, onSidewalk, midCrossin
       else stats.unwalkedSides++;
       const insets = mapped?.offsets || [e.half + 1.7, e.half + 2.8];
       for (let j = 0; j < 2; j++) {
+        yield 'line';
         const off = sign * insets[j];
         let a = { x: e.sx + e.rx * off, z: e.sz + e.rz * off };
         let b = { x: a.x + e.dx * e.len, z: a.z + e.dz * e.len };
@@ -251,9 +260,9 @@ function createPedestrianRoutes({ walkable: roadWalkable, onSidewalk, midCrossin
           if (gapAcross(a, b, block)) { stats.lineBlocked++; stats.gapBlocked++; continue; }
           const t0 = performance.now();
           // (a walk's line round it on the walk, else as any other line: within the island's band)
-          points = mapped?.offsets ? detour(a, b, block, false, true) : [];
+          points = mapped?.offsets ? yield* detourSteps(a, b, block, false, true) : [];
           if (points.length >= 2) stats.walkDetours++;
-          else points = detour(a, b, block, !e.general);
+          else points = yield* detourSteps(a, b, block, !e.general);
           stats.detourMs += performance.now() - t0;
           if (points.length < 2) {
             // no way round: dropped where the footprints block it, as before; straight through the furniture otherwise
@@ -265,7 +274,7 @@ function createPedestrianRoutes({ walkable: roadWalkable, onSidewalk, midCrossin
           // (clear, but more than 2 m of it off the walk: the walk bends, narrows or steps out round a tree pit away from
           // the line's median course. The detours' search, held to the walk, follows it where it can)
           const t0 = performance.now();
-          const way = detour(a, b, block, false, true, 4, 2);
+          const way = yield* detourSteps(a, b, block, false, true, 4, 2);
           stats.followMs += performance.now() - t0;
           stats.followTries++;
           if (way.length > 2) { stats.followed++; stats.followTracks += way.length - 1; result.push(...chain(way, e, block, 1)); continue; }
@@ -365,7 +374,15 @@ function createPedestrianRoutes({ walkable: roadWalkable, onSidewalk, midCrossin
   // A midblock crossing's tracks (two lines, curb to curb plus 2 m), and where each end lands on a sidewalk line of the
   // road it crosses: { track, t } on the nearest line within 1.6 m of the end
   const mids = new Map();
+  // (a generator that yields before each sidewalk line it has to build, for the page's late build: `acrossMid` runs it through)
   function acrossMid(c) {
+    if (mids.has(c)) return mids.get(c);
+    const steps = acrossMidSteps(c);
+    let r;
+    do r = steps.next(); while (!r.done);
+    return r.value;
+  }
+  function* acrossMidSteps(c) {
     if (mids.has(c)) return mids.get(c);
     const result = [];
     mids.set(c, result);
@@ -382,7 +399,8 @@ function createPedestrianRoutes({ walkable: roadWalkable, onSidewalk, midCrossin
       if (!a || !b) { stats.midOffIsland++; continue; }
       if (!clear(a, b, null, 1.5, roadWalkable)) { stats.midBlocked++; continue; }
       const track = segment(a, b, { mid: c, node: null, side: 0, line, from: null, to: null, clx: c.ux, clz: c.uz });
-      track.lands = [a, b].map((end) => {
+      const lands = [];
+      for (const end of [a, b]) {
         let best = null, bd = 4;
         // (the sidewalk lines of the streets within 25 m: the road it crosses, its pieces either side, a corner's)
         const near = edgesNear(end.x, end.z).filter((e) => {
@@ -390,14 +408,15 @@ function createPedestrianRoutes({ walkable: roadWalkable, onSidewalk, midCrossin
           return Math.hypot(e.sx + e.dx * t - end.x, e.sz + e.dz * t - end.z) < 25;
         });
         for (const e of near) {
-          for (const w of along(e)) {
+          yield 'along';
+          for (const w of yield* alongSteps(e)) {
             const t = (end.x - w.ax) * w.ux + (end.z - w.az) * w.uz;
             if (t < 0.5 || t > w.len - 0.5) continue;
             const d = Math.abs((end.x - w.ax) * w.uz - (end.z - w.az) * w.ux);
             if (d < bd) { bd = d; best = { track: w, t }; }
           }
         }
-        if (best) return best;
+        if (best) { lands.push(best); continue; }
         // no sidewalk line here (they break where a laneway splits the block): a stub along the curb island, up to
         // 30 m each way, to walk on & off by (traffic.js: whoever reaches its end out of sight leaves)
         const block = blockAt(end.x, end.z);
@@ -410,10 +429,11 @@ function createPedestrianRoutes({ walkable: roadWalkable, onSidewalk, midCrossin
           return 2 * k;
         };
         const lo = span(-1), hi = span(1);
-        if (lo + hi < 8) return null;
+        if (lo + hi < 8) { lands.push(null); continue; }
         const stub = segment({ x: end.x - dx * lo, z: end.z - dz * lo }, { x: end.x + dx * hi, z: end.z + dz * hi }, { stub: true, block });
-        return { track: stub, t: lo };
-      });
+        lands.push({ track: stub, t: lo });
+      }
+      track.lands = lands;
       if (!track.lands[0] || !track.lands[1]) { stats.midNoLanding++; continue; }
       stats.midBuilt++;
       result.push(track);
@@ -423,7 +443,14 @@ function createPedestrianRoutes({ walkable: roadWalkable, onSidewalk, midCrossin
     return result;
   }
   // every midblock crossing's tracks, built once at the start (a few hundred metres of lines)
-  for (const c of midCrossings) acrossMid(c);
+  // (`stepped`: the caller runs `midSteps()`, a generator that builds them a few at a time, before it uses the routes: the page builds them after its first frame)
+  function* midSteps() {
+    for (const c of midCrossings) {
+      yield 'mid';
+      yield* acrossMidSteps(c);
+    }
+  }
+  if (!stepped) for (const c of midCrossings) acrossMid(c);
 
   function ports(n) {
     if (junctions.has(n)) return junctions.get(n);
@@ -499,7 +526,14 @@ function createPedestrianRoutes({ walkable: roadWalkable, onSidewalk, midCrossin
   // row, 3 steps each, once per line, cached with the edge's tracks. (st-2t9: `held` keeps every point & step on the
   // City's walk instead of the island's band & rectangles; a line following a bending walk searches rows `rowLen` 4 m
   // apart, each step up to `reach` 2 columns across.)
+  // (a generator that yields every few rows of its search, for the page's late build: `detour` runs it through)
   function detour(a, b, block, sidewalk, held = false, rowLen = 2, reach = 1) {
+    const steps = detourSteps(a, b, block, sidewalk, held, rowLen, reach);
+    let r;
+    do r = steps.next(); while (!r.done);
+    return r.value;
+  }
+  function* detourSteps(a, b, block, sidewalk, held = false, rowLen = 2, reach = 1) {
     const len = Math.hypot(b.x - a.x, b.z - a.z), ux = (b.x - a.x) / len, uz = (b.z - a.z) / len;
     const rows = Math.max(2, Math.ceil(len / rowLen)), width = 9, middle = 4;
     const step = len / rows;
@@ -525,6 +559,7 @@ function createPedestrianRoutes({ walkable: roadWalkable, onSidewalk, midCrossin
     let previous = Array.from({ length: width }, (_, j) => j === middle ? { ...a, cost: 0, previous: null } : null);
     const candidates = [];
     for (let i = 1; i <= rows; i++) {
+      if (i % 6 === 0) yield 'detour';
       const row = new Array(width).fill(null);
       for (let j = 0; j < width; j++) {
         if (i === rows && j !== middle) continue;
@@ -660,7 +695,7 @@ function createPedestrianRoutes({ walkable: roadWalkable, onSidewalk, midCrossin
     return !!blockAt(x, z) && (loose || roadWalkable(x - 0.3, x + 0.3, z - 0.3, z + 0.3));
   }
 
-  return { along, across, acrossMid, next, links, stats, canDodge, canStand };
+  return { along, alongSteps, across, acrossMid, next, links, stats, canDodge, canStand, midSteps };
 }
 
 Object.assign(window.CITY, { createPedestrianRoutes });

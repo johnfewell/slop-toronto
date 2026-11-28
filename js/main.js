@@ -512,9 +512,27 @@ async function initApp() {
   // Yonge & Dundas: the screens round Sankofa Square (yonge-dundas.js)
   window.CITY.buildYongeDundas(scene);
   markInit('streetProps');
+  // --- Traffic and the transit layer (after aalghooneh/slop-toronto for the streetcars) ---
+  // The cars, buses and people are made here, so their pipelines compile with the city. The road network and everything that works on
+  // it (the cars' and people's logic, the parked cars, the road works, the crossing signals, the streetcars, the buses, the rail
+  // corridor, the road paint) are built a few milliseconds a frame once the first frame is drawn (js/late-build.js, buildTrafficAndTransit
+  // below, docs/start-up-load.md): none of it is in the first picture. ?late=0 builds it here, before the first frame, as it was.
+  const lateOn = new URLSearchParams(location.search).get('late') !== '0';
+  const late = window.CITY.createLateBuild({ slowMs: 10, budgetMs: 8 });
+  let trafficHour = null, trafficListener = null;
+  // (what the audio, the map and the tour guide hold while the system does not exist: its arrays are filled in place, the rest waits)
+  const trafficSystem = window.CITY.createLateShell({
+    cars: [], buses: [], peds: [], network: null, group: null,
+    update() {},
+    setHour(h) { trafficHour = h; },
+    getHour: () => (trafficHour === null ? 18.6 : trafficHour),
+    setCollisionListener(listener) { trafficListener = listener; },
+    setObstacles() {},
+    setBusRouter() {}
+  });
   // Buildings turned along non-grid streets have oriented colliders whose world bounds reach past their lots: they stay
   // inside the property line anyway, so the road network (lanes & sidewalks) doesn't need them
-  const trafficSystem = createTrafficSystem(scene, cityGrid.sidewalks, [
+  const trafficSteps = window.CITY.createTrafficSystemSteps(scene, cityGrid.sidewalks, [
     ...cityGrid.footprints,
     ...streetDetails.footprints,
     ...allColliders.filter((c) => !c.obb && !c.polygon && !c.circle), // (nor the landmarks' drawn outlines: js/world-collision.js)
@@ -535,46 +553,17 @@ async function initApp() {
     // the City's sidewalks the walking lines follow where an island has them (st-2t9, sidewalk-polygons.js): the
     // pieces city-grid.js laid, tested by point. ?pedwalks=0: the fixed lanes everywhere, as before, for A/B
     walks: new URLSearchParams(location.search).get('pedwalks') !== '0' && window.CITY.sidewalkWalkIndex
-      ? window.CITY.sidewalkWalkIndex(window.CITY.sidewalkPieceMap) : null
+      ? window.CITY.sidewalkWalkIndex(window.CITY.sidewalkPieceMap) : null,
+    into: trafficSystem // (the arrays the audio, the map and the rides hold: filled in place)
   });
-  window.CITY.auditPatioLanes?.(trafficSystem.network);
-  // the park roads closed to cars: West Road and Colborne Lodge Drive's middle always, all of them on a weekend
-  window.CITY.closeHighParkRoads?.(trafficSystem.network);
+  // (the cars, buses and people, up to the yield 'visuals' (the generator yields inside their loops too, which a caller that is not in a hurry
+  // uses to give the frame back); the road network and the rest come with the late build)
+  for (let step = trafficSteps.next(); !step.done && step.value !== 'visuals'; step = trafficSteps.next());
   markInit('traffic');
-  // the cars parked at the curbs where the City allows it, clear of the lanes just built (parked-cars.js): solid to the
-  // player and the walkers, and the traffic's swerves keep off them (traffic.js wayRound). ?parked=0 leaves them out
-  const parkedCars = window.CITY.buildParkedCars
-    ? window.CITY.buildParkedCars(scene, trafficSystem.network, { patioColliders: patios.colliders })
-    : null;
-  if (parkedCars) {
-    pushAll(allColliders, parkedCars.colliders);
-    trafficSystem.network.parkedAt = parkedCars.parkedAt;
-  }
-  markInit('parkedCars');
-  // the City's reported road works & closures, on the roads they are reported on (roadworks.js; ?roadworks=0 leaves them out;
-  // a feed that is down or late draws none)
-  const roadworks = window.CITY.buildRoadworks
-    ? await window.CITY.buildRoadworks(scene, { trafficSystem, parkedAt: parkedCars?.parkedAt, colliders: allColliders })
-    : null;
-  if (roadworks) pushAll(allColliders, roadworks.colliders);
-  markInit('roadworks');
-  // the people's heads at every crosswalk, the midblock signals & the pedestrian crossovers (pedestrian-signals.js)
-  if (window.CITY.buildPedestrianSignals) pushAll(propColliders, (window.CITY.buildPedestrianSignals(scene, trafficSystem, streetDetails.signalClock)?.colliders || []));
-  markInit('pedSignals');
   const highwayTraffic = createHighwayTraffic(scene, cityGrid.highwayLanes);
   markInit('highwayTraffic');
-  // --- Toronto layer (after aalghooneh/slop-toronto): the TTC's streetcars, which the traffic keeps behind ---
-  const streetcars = window.CITY.createStreetcars(scene, trafficSystem);
-  markInit('streetcarCars');
-  // the TTC's buses on their routes (transit-buses.js), in place of roaming ones
-  const transitBuses = window.CITY.createTransitBuses ? window.CITY.createTransitBuses(trafficSystem) : null;
-  // the Union Station Rail Corridor's tracks & GO trains (rail-corridor.js)
-  markInit('transitBuses');
-  const railCorridor = window.CITY.createRailCorridor(scene, trafficSystem);
-  markInit('railCorridor');
-  pushAll(allColliders, railCorridor.colliders); // the raised tracks' embankments (the player's only)
-  // the streetcars' sounds (audio branch: reads streetcars.cars, safe before the audio exists)
-  if (window.CITY.Audio && window.CITY.Audio.addStreetcars) window.CITY.Audio.addStreetcars(streetcars);
+  // Built after the first frame (buildTrafficAndTransit): null until then
+  let parkedCars = null, roadworks = null, streetcars = null, transitBuses = null, railCorridor = null;
   // the TTC subway where it shows: Line 2 on the Bloor Viaduct, the station entrances (subway.js)
   const subway = window.CITY.createSubway(scene);
   pushAll(allColliders, subway.colliders);
@@ -584,9 +573,6 @@ async function initApp() {
   if (window.CITY.Audio && window.CITY.Audio.addStreetcars) window.CITY.Audio.addStreetcars(subway);
   markInit('streetcars');
   // --- end Toronto layer ---
-  buildRoadPaint(scene, trafficSystem.network);
-  if (trafficSystem.network.releasePaint) trafficSystem.network.releasePaint();
-  markInit('roadPaint');
   // the terrain pilots (js/don-valley.js: High Park's, and the Don Valley's with ?donvalley=1): the static ground (street level, curb islands,
   // walks, lawns, streams, road markings, track beds) split along each pilot's grid and moved onto its surface; the Don
   // Valley's terrain north of the city and its river, High Park's pond banks, and the buildings' plinths. The decks, the
@@ -699,13 +685,16 @@ async function initApp() {
   rideSession = window.CITY.createTransitRideSession({ controllerManager, cameraSystem,
     onAcquire: () => { tourGuide?.endNavigation(); }, onOverlayChange,
     canOverlay: () => !window.__CITY_APP?.film?.active && !window.__CITY_APP?.deviceLost });
-  const streetcarRide = window.CITY.createStreetcarRide({
-    scene, streetcars, controllerManager, cameraSystem, selectCamera, onChange: onRideChange, session: rideSession,
+  // (made once the streetcars are, in the late build: until then riding has nothing to ride)
+  const streetcarRideOptions = {
+    scene, controllerManager, cameraSystem, selectCamera, onChange: onRideChange, session: rideSession,
     trafficSystem,
     canInteract: () => !window.CITY.uiOverlay && !subwayRide?.inside && !subwayRide?.hasEntranceCandidate && !document.hidden,
-    isBlocked: (p, radius) => [...highwayTraffic.cars, ...(railCorridor.cars || [])].some((v) =>
+    isBlocked: (p, radius) => [...highwayTraffic.cars, ...(railCorridor?.cars || [])].some((v) =>
       (v.sections || [v]).some((q) => Math.abs((q.y || 0) - p.y) < 2 && Math.hypot(q.x - p.x, q.z - p.z) < radius + (v.half || 2.5)))
-  });
+  };
+  let streetcarRide = { active: false, car: null, entity: null, prompt: null, featured: () => false, action: () => false, exit() {}, update() {},
+    board: () => false, boardable: () => null, exitPoint: () => null, landingAt: () => null, dispose() {} };
   subwayRide = window.CITY.createSubwayRide({ scene, subway, controllerManager, cameraSystem, session: rideSession,
     selectCamera, onChange: onRideChange,
     canInteract: () => !window.CITY.uiOverlay && !document.hidden
@@ -1033,6 +1022,8 @@ async function initApp() {
       if (!['person', 'cyclist'].includes(controllerManager.activeMode)) selectMode('person');
       return subwayRide.featured(route === 'king' ? 'king' : 'queen');
     }
+    // (the streetcars come a few seconds after the first frame: a ride asked for before that waits for them)
+    if (!window.__CITY_APP.late.built) { window.__CITY_APP.late.done.then(() => rideFeatured(route)); return true; }
     if (controllerManager.activeMode !== 'person' && controllerManager.activeMode !== 'cyclist') selectMode('cyclist');
     touchControls.reset();
     gamepadControls.reset();
@@ -1475,6 +1466,166 @@ async function initApp() {
     return all;
   }
 
+  // --- The traffic and the transit layer, built after the first frame (js/late-build.js, docs/start-up-load.md, jf-xgi) ---
+  // The cars, buses and people exist (made above); what is built here is the road network and what works on it. Each builder runs a few
+  // milliseconds a frame (their generators yield; `late.tick()` is called once a frame), into a hidden stage; what it makes is then joined
+  // to the culling, its meshes drawn at nothing a few a frame so their pipelines build before they show, and moved into the scene.
+  // Everything that asks for this before it is there (a ride on a streetcar, the road works' hour, the audio's listener) waits or is kept
+  // and handed over: the shell `trafficSystem`, `streetcarRide`, and the `late.done` promise.
+  const lateStage = new THREE.Group();
+  lateStage.name = 'LateTransitStage';
+  lateStage.visible = false; // (nothing built here is drawn until it is joined to the culling and its pipelines have built)
+  scene.add(lateStage);
+  const LATE_STATIC = new Set(['RoadMarkings', 'PedestrianSignalPoles', 'CityRoadworks']); // (the cullingRoots among what is built here)
+  let lateWarm = false; // (after the first frame: the meshes' pipelines are built a few at a time before they show; ?late=0 builds them with the city's own)
+  const lateNextFrame = () => new Promise((resolve) => requestAnimationFrame(() => resolve()));
+  const lateLog = [];
+  const lateMark = (label, t0) => lateLog.push(`${label} ${Math.round(performance.now() - t0)}ms`);
+  // a builder's colliders: into the list, and to the controllers if they exist already
+  const lateColliders = (list) => {
+    if (!list || !list.length) return;
+    pushAll(allColliders, list);
+    window.CITY.WorldCollision.swap([], list); // (the controllers add them to their cells)
+  };
+  const lateSteps = (name, steps) => (lateOn ? late.run(name, steps) : Promise.resolve(late.drive(steps)));
+  const lateCall = (name, fn) => lateSteps(name, (function* () { yield name; return fn(); })());
+  async function adoptLateStage() {
+    const roots = lateStage.children.slice();
+    if (!roots.length) return;
+    const tA = performance.now();
+    lateStage.updateMatrixWorld(true);
+    const statics = [...LATE_STATIC].map((name) => lateStage.getObjectByName(name)).filter(Boolean); // (the culling roots among what was built: some stand inside another group)
+    let cull = null;
+    if (statics.length) {
+      cull = setupSceneCulling(scene, statics, lightingSystem.sunLight.shadow, { append: true, hold: true });
+      for (const root of statics) {
+        root.updateMatrixWorld(true);
+        root.updateMatrixWorld = () => {}; // (as the city's: the static groups never move)
+        root.traverse((o) => { if (o.isLight) staticLights.push(o); });
+      }
+    }
+    const tB = performance.now();
+    window.CITY.gateEmptyInstances(lateStage);
+    lateStage.traverse((o) => {
+      if (renderer.backend.isWebGPUBackend && o.isInstancedMesh) o.instanceMatrix = new THREE.StorageInstancedBufferAttribute(o.instanceMatrix.array, 16);
+      if (!QUALITY.ssr) for (const m of Array.isArray(o.material) ? o.material : o.material ? [o.material] : []) m.mrtNode = null;
+    });
+    const tC = performance.now();
+    lateStage.visible = true;
+    let warmed = 0;
+    if (lateWarm) {
+      // drawn at nothing, a few a frame, so each one's pipelines build while it cannot be seen
+      const warm = [], ranges = new Map();
+      lateStage.traverse((o) => {
+        if (!(o.isMesh || o.isLine || o.isPoints) || !o.visible) return;
+        warm.push({ o, fc: o.frustumCulled, count: o.isInstancedMesh ? o.count : -1 });
+        if (o.isInstancedMesh) o.count = 0;
+        else if (o.geometry && !ranges.has(o.geometry)) { ranges.set(o.geometry, { ...o.geometry.drawRange }); o.geometry.setDrawRange(0, 0); }
+        o.visible = false;
+        o.frustumCulled = false;
+      });
+      warmed = warm.length;
+      // (a few meshes a frame; one a frame where frames are slow already: a mesh's first draw is a pipeline build, 10 to 60 ms)
+      let per = 3, frameAt = performance.now();
+      for (let k = 0; k < warm.length; k += per) {
+        for (let j = k; j < Math.min(warm.length, k + per); j++) warm[j].o.visible = true;
+        await lateNextFrame();
+        const now = performance.now(), took = now - frameAt;
+        frameAt = now;
+        per = took > 45 ? 1 : took < 24 ? 4 : 2;
+      }
+      for (let i = 0; i < 2; i++) await lateNextFrame();
+      for (const w of warm) { if (w.count >= 0) w.o.count = w.count; w.o.frustumCulled = w.fc; }
+      for (const [geometry, range] of ranges) geometry.setDrawRange(range.start, range.count);
+    }
+    lateLog.push(`adopt: culling ${Math.round(tB - tA)}ms, storage ${Math.round(tC - tB)}ms, warm ${warmed} meshes ${Math.round(performance.now() - tC)}ms`);
+    for (const root of roots) scene.add(root); // (out of the stage, to the scene's top level where the city's groups are)
+    if (cull) window.CITY.releaseCullingHold(cull);
+    // the phone tiers: the CPU copies of what the GPU now holds go (as the city's own, at ready)
+    if (lateWarm && (QUALITY.lean || window.CITY.FAR_BAND)) setTimeout(() => window.CITY.releaseCpuCopies(renderer, roots.filter((r) => ['RoadMarkings', 'RailCorridor', 'Streetcars'].includes(r.name)), uploadedTextures), 3000);
+  }
+  async function buildTrafficAndTransit() {
+    const C = window.CITY, t0 = performance.now();
+    // the road network, the lanes' logic, the signals: the rest of the traffic system
+    const real = await lateSteps('traffic', trafficSteps);
+    trafficSystem.fill(real);
+    const trafficUpdate = real.update;
+    trafficSystem.update = () => {}; // (nobody drives until the buses' routes, the streetcars and the rail corridor are in: the cars and the people appear then)
+    if (trafficHour !== null) real.setHour(trafficHour);
+    if (trafficListener) real.setCollisionListener(trafficListener);
+    const network = trafficSystem.network;
+    await lateSteps('patioLanes', (function* () {
+      if (C.auditPatioLanesSteps) yield* C.auditPatioLanesSteps(network);
+      yield 'closeRoads';
+      // the park roads closed to cars: West Road and Colborne Lodge Drive's middle always, all of them on a weekend
+      C.closeHighParkRoads?.(network);
+    })());
+    lateMark('traffic', t0);
+    // the cars parked at the curbs where the City allows it, clear of the lanes just built (parked-cars.js): solid to the
+    // player and the walkers, and the traffic's swerves keep off them (traffic.js wayRound). ?parked=0 leaves them out
+    parkedCars = C.buildParkedCarsSteps ? await lateSteps('parkedCars', C.buildParkedCarsSteps(lateStage, network, { patioColliders: patios.colliders })) : null;
+    if (parkedCars) {
+      lateColliders(parkedCars.colliders);
+      network.parkedAt = parkedCars.parkedAt;
+    }
+    lateMark('parkedCars', t0);
+    // the City's reported road works & closures, on the roads they are reported on (roadworks.js; ?roadworks=0 leaves them out;
+    // a feed that is down or late draws none)
+    if (lateOn) await lateNextFrame();
+    roadworks = C.buildRoadworks ? await C.buildRoadworks(lateStage, { trafficSystem, parkedAt: parkedCars?.parkedAt, colliders: allColliders }) : null;
+    if (roadworks) lateColliders(roadworks.colliders);
+    if (roadworks && trafficHour !== null && roadworks.setHour) roadworks.setHour(trafficHour);
+    lateMark('roadworks', t0);
+    // the people's heads at every crosswalk, the midblock signals & the pedestrian crossovers (pedestrian-signals.js)
+    if (C.buildPedestrianSignalsSteps) {
+      const signals = await lateSteps('pedSignals', C.buildPedestrianSignalsSteps(lateStage, trafficSystem, streetDetails.signalClock));
+      lateColliders(signals?.colliders);
+    }
+    lateMark('pedSignals', t0);
+    // the TTC's streetcars, which the traffic keeps behind
+    streetcars = await lateSteps('streetcars', C.createStreetcarsSteps(lateStage, trafficSystem));
+    lateMark('streetcars', t0);
+    // the TTC's buses on their routes (transit-buses.js), in place of roaming ones
+    transitBuses = C.createTransitBusesSteps ? await lateSteps('transitBuses', C.createTransitBusesSteps(trafficSystem)) : null;
+    lateMark('transitBuses', t0);
+    // the Union Station Rail Corridor's tracks & GO trains (rail-corridor.js)
+    railCorridor = await lateSteps('railCorridor', C.createRailCorridorSteps(lateStage, trafficSystem));
+    lateColliders(railCorridor.colliders); // the raised tracks' embankments (the player's only)
+    lateMark('railCorridor', t0);
+    // the streetcars' sounds (audio branch: reads streetcars.cars, safe before the audio exists)
+    if (C.Audio && C.Audio.addStreetcars) C.Audio.addStreetcars(streetcars);
+    streetcarRide = await lateCall('streetcarRide', () => C.createStreetcarRide({ ...streetcarRideOptions, streetcars }));
+    lateMark('streetcarRide', t0);
+    await lateSteps('roadPaint', window.CITY.buildRoadPaintSteps(lateStage, network));
+    if (network.releasePaint) network.releasePaint();
+    lateMark('roadPaint', t0);
+    // the sidewalk lines round where the player is, which the people about to appear there would each build in the first frame
+    await lateSteps('warmPeople', trafficSystem.warmSteps(cameraSystem.currentPos.x, cameraSystem.currentPos.z));
+    lateMark('warmPeople', t0);
+    await adoptLateStage();
+    lateMark('adopted', t0);
+    trafficSystem.update = trafficUpdate;
+    const builtIn = Math.round(performance.now() - t0);
+    console.info(`[late] traffic and transit built after the first frame in ${builtIn} ms: ${lateLog.join(', ')}; steps over 25 ms: ${late.slow.join(', ') || 'none'}`);
+    window.__CITY_APP.late.built = true;
+    resolveLate(true);
+    window.__CITY_APP.late.ms = builtIn;
+    window.__CITY_APP.late.log = lateLog;
+  }
+  let resolveLate = null;
+  const lateDone = new Promise((resolve) => { resolveLate = resolve; });
+  let lateStarted = false;
+  function startLateBuild() { // (the first frame has been drawn: the loop calls this once)
+    if (lateStarted || !lateOn) return;
+    lateStarted = true;
+    lateWarm = true;
+    buildTrafficAndTransit().then(() => resolveLate(true), (error) => {
+      console.warn('[late] the traffic and the transit layer could not be built', error);
+      window.__CITY_APP.late.failed = String(error && error.stack || error);
+      resolveLate(false);
+    });
+  }
+
   // y: the surface arrived on, where it matters (the Don Valley pilot: a deck or the valley's floor under it;
   // city-config.js streetArrival), else the street level
   function teleportTo(x, z, heading = Math.PI, y = null) {
@@ -1812,13 +1963,14 @@ async function initApp() {
     quadtree: cityBlocks.quadtree,
     trafficSystem,
     highwayTraffic,
-    streetcars, // Toronto layer
-    streetcarRide, // Toronto layer
+    get streetcars() { return streetcars; }, // Toronto layer (built after the first frame: null until then, see `late`)
+    get streetcarRide() { return streetcarRide; }, // Toronto layer
     rideSession,
     subwayRide,
     rideFeatured,
-    transitBuses, // Toronto layer
-    railCorridor, // Toronto layer
+    get transitBuses() { return transitBuses; }, // Toronto layer
+    get railCorridor() { return railCorridor; }, // Toronto layer
+    late: { done: lateDone, built: false, build: late }, // (the traffic and the transit layer, built after the first frame: `done` is a promise)
     subway, // Toronto layer
     multiplayer,
     controllerManager,
@@ -1928,6 +2080,7 @@ async function initApp() {
     if (pending) applyVisualTime(pending);
   }
 
+  if (!lateOn) { await buildTrafficAndTransit(); markInit('late'); } // (?late=0: built here, with the city, as it was before the late build)
   if (QUALITY.lean) tourGuide.warmGraphics(true); // (taken away again after the warm-up frame)
   await precompileShaders();
   markInit('compile');
@@ -2049,6 +2202,7 @@ async function initApp() {
     if (QUALITY.maxFps && fixedDt === null && warmedUp && now - lastTime < 1000 / QUALITY.maxFps - 4) return;
     const measuring = !!measurements?.isActive();
     const wasWarmed = warmedUp;
+    const frameStart = performance.now();
     const cpu0 = cpuTimes || measuring ? performance.now() : 0;
     const rawDt = fixedDt !== null ? fixedDt : (now - lastTime) * 0.001;
     lastTime = now;
@@ -2081,13 +2235,13 @@ async function initApp() {
         savePlayerState();
         nextPlayerSave = now + 5000;
       }
-      streetcars.update(dt, elapsed, cameraSystem.camera, playerEnt, controllerManager.activeMode); // Toronto layer
+      if (streetcars) streetcars.update(dt, elapsed, cameraSystem.camera, playerEnt, controllerManager.activeMode); // Toronto layer
       streetcarRide.update(dt);
       subwayRide.update(dt);
       if (riding) cameraSystem.update(dt, elapsed);
       if (multiplayer) multiplayer.update(dt);
       if (transitBuses) transitBuses.update(dt); // Toronto layer
-      railCorridor.update(dt, cameraSystem.camera, playerEnt, controllerManager.activeMode); // Toronto layer
+      if (railCorridor) railCorridor.update(dt, cameraSystem.camera, playerEnt, controllerManager.activeMode); // Toronto layer
       subway.update(elapsed, cameraSystem.camera); // Toronto layer
     } else {
       // Positive presentation delta for framing; no actor, traffic, dwell, score or Tour Drive step.
@@ -2162,12 +2316,14 @@ async function initApp() {
     const cpu1 = cpuTimes || measuring ? performance.now() : 0;
     shaderTimeHold.render(renderFinal, { hold: holding });
     const renderCpuMs = cpuTimes || measuring ? performance.now() - cpu1 : 0;
+    if (warmedUp) late.tick(Math.max(0, (QUALITY.maxFps ? 1000 / QUALITY.maxFps : 16.7) - (performance.now() - frameStart))); // (the late build's few milliseconds, after this frame's render is submitted)
     if (cpuTimes && warmedUp) cpuTimes.add(cpu1 - cpu0, renderCpuMs);
     if (measuring) measurements.record(now, rawDt * 1000, cpu1 - cpu0, renderCpuMs,
       !wasWarmed ? 'startup' : holding ? 'paused' : fixedDt !== null ? 'fixed-step' : document.hidden ? 'hidden' : null);
     if (!warmedUp) {
       warmedUp = true;
       markInit('firstFrame');
+      startLateBuild(); // (the traffic and the transit layer, a few milliseconds a frame from now)
       // The loading screen stays up until the GPU has got through the first frame (and the pipelines its warm-up
       // compiled), i.e. until the city is actually on screen
       const device = renderer.backend.device;

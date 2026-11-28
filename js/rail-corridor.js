@@ -130,7 +130,14 @@ function createEmbankmentGrassMaterial() {
   return mat;
 }
 
+// Built in steps (generators that yield every few metres of track) for the page's late build, js/late-build.js; the plain functions run them through
 function buildTrackwork(group) {
+  const steps = buildTrackworkSteps(group);
+  let r;
+  do r = steps.next(); while (!r.done);
+  return r.value;
+}
+function* buildTrackworkSteps(group) {
   const onRoad = buildRoadTest();
   const tiles = new Map();
   const tileOf = (x, z) => {
@@ -171,7 +178,8 @@ function buildTrackwork(group) {
   const samples = new Map();
   const railCells = new Set(); // (50 m cells with track in them)
   const heavy = (GEO.rails || []).filter((r) => r[0] === 1);
-  heavy.forEach(([, , , , flat], w) => {
+  yield 'samples';
+  for (const [w, [, , , , flat]] of heavy.entries()) {
     for (let i = 2; i < flat.length; i += 2) {
       const ax = flat[i - 2], az = flat[i - 1], bx = flat[i], bz = flat[i + 1];
       const n = Math.max(1, Math.ceil(Math.hypot(bx - ax, bz - az) / 3));
@@ -182,7 +190,8 @@ function buildTrackwork(group) {
         railCells.add(Math.floor(x / 50) * 100000 + Math.floor(z / 50));
       }
     }
-  });
+  }
+  yield 'reach';
   const reach = (mx, mz, tx, tz, w, side) => {
     let best = NEIGHBOUR;
     for (let ix = Math.floor((mx - NEIGHBOUR) / 10); ix <= Math.floor((mx + NEIGHBOUR) / 10); ix++) {
@@ -203,7 +212,9 @@ function buildTrackwork(group) {
   // Room for a grassed side: no street (or its sidewalk), building, other track or water where the slope would run.
   // The buildings near the tracks, rasterised into 4 m cells
   const built = new Set();
+  let buildingsSeen = 0;
   for (const [cx, cz, ang, parts] of GEO.buildings || []) {
+    if (++buildingsSeen % 3000 === 0) yield 'buildings';
     const c50x = Math.floor(cx / 50), c50z = Math.floor(cz / 50);
     let near = false;
     for (let a = -1; a <= 1 && !near; a++) for (let b = -1; b <= 1 && !near; b++) near = railCells.has((c50x + a) * 100000 + c50z + b);
@@ -224,8 +235,9 @@ function buildTrackwork(group) {
   const colliders = [];
   const shade = [];
   let km = 0;
-  heavy.forEach(([, , , flags, flat], w) => {
-    if (flags & 2) return;
+  yield 'track';
+  for (const [w, [, , , flags, flat]] of heavy.entries()) {
+    if (flags & 2) continue;
     const P = toPts(flat);
     let s = 0;
     let wasSpan = null; // the previous piece: on a bridge span (true), on the embankment (false), at grade (null)
@@ -233,6 +245,7 @@ function buildTrackwork(group) {
     const sloped = { 1: false, '-1': false }; // the previous piece's sides: grassed (true) or walled
     let edge = null; // the previous raised piece's half widths & height (for a deck's end)
     for (let i = 0; i + 1 < P.length; i++) {
+      if (i % 2 === 1) yield 'track';
       const a = P[i], b = P[i + 1];
       const L = Math.hypot(b.x - a.x, b.z - a.z);
       if (L < 0.01) continue;
@@ -333,7 +346,8 @@ function buildTrackwork(group) {
       }
       km += L;
     }
-  });
+  }
+  yield 'colliders';
   // colliders as the player's turned rectangles (js/world-collision.js)
   const boxes = colliders.map((c) => {
     c.cx = c.x0 + (c.tx * c.len) / 2;
@@ -351,6 +365,7 @@ function buildTrackwork(group) {
     const ax = l.x0 - ux * ex, az = l.z0 - uz * ex, bx = l.x1 + ux * ex, bz = l.z1 + uz * ex;
     quad(shade, [ax - uz * half, y, az + ux * half], [bx - uz * half, y, bz + ux * half], [bx + uz * half, y, bz - ux * half], [ax + uz * half, y, az - ux * half], 0, 1, 0);
   }
+  yield 'materials';
   const bedMat = createBallastMaterial();
   const railMat = new THREE.MeshStandardNodeMaterial({ color: 0x8e8a84, roughness: 0.35, metalness: 0.85 });
   const wallMat = createConcreteMaterial();
@@ -374,7 +389,9 @@ function buildTrackwork(group) {
     group.add(m);
     return m;
   };
+  yield 'meshes';
   for (const T of tiles.values()) {
+    yield 'tile';
     out.push({ x: T.x, z: T.z, meshes: [mesh(T.bed, T.bedUv, bedMat, 'RailBallast'), mesh(T.rail, null, railMat, 'RailRails'), mesh(T.wall, null, wallMat, 'RailBridges', true), mesh(T.grass, null, grassMat, 'RailEmbankments')].filter(Boolean) });
   }
   if (shade.length) {
@@ -546,11 +563,17 @@ function createLocoMaterial() {
 }
 
 function createRailCorridor(scene, trafficSystem) {
+  const steps = createRailCorridorSteps(scene, trafficSystem);
+  let r;
+  do r = steps.next(); while (!r.done);
+  return r.value;
+}
+function* createRailCorridorSteps(scene, trafficSystem) {
   const group = new THREE.Group();
   group.name = 'RailCorridor';
   const trackGroup = new THREE.Group();
   trackGroup.name = 'RailTracks';
-  const { tiles, km, colliders } = buildTrackwork(trackGroup);
+  const { tiles, km, colliders } = yield* buildTrackworkSteps(trackGroup);
   group.add(trackGroup);
 
   // Routes: the main lines (no yard, siding or crossover), at least 1.5 km long
@@ -721,5 +744,5 @@ function createRailCorridor(scene, trafficSystem) {
   return { group, update, trains, routes, colliders };
 }
 
-Object.assign(window.CITY, { createRailCorridor, createConcreteMaterial, createBallastMaterial, createEmbankmentGrassMaterial });
+Object.assign(window.CITY, { createRailCorridor, createRailCorridorSteps, createConcreteMaterial, createBallastMaterial, createEmbankmentGrassMaterial });
 })();

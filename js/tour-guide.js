@@ -1025,14 +1025,21 @@ function createTourGuide({ scene, controllerManager, cameraSystem, mapSystem, tr
   }
 
   // Signalised stop lines (network edges into a signalised junction): Tour Drive stops at the red
+  // (the road network is built after the first frame: the list is made the first time it is asked for once the network is there)
   const signalEdges = [];
-  if (trafficSystem && trafficSystem.network) {
-    for (const e of trafficSystem.network.edges) {
+  let signalEdgesFrom = null;
+  function loadSignalEdges() {
+    const network = trafficSystem && trafficSystem.network;
+    if (!network || signalEdgesFrom === network) return;
+    signalEdgesFrom = network;
+    signalEdges.length = 0;
+    for (const e of network.edges) {
       if (!e.to || !e.to.signal) continue;
       signalEdges.push({ x: e.sx + e.dx * e.len, z: e.sz + e.dz * e.len, dx: e.dx, dz: e.dz, j: e.to.sigJ, p: e.sigP });
     }
   }
   function redLightAhead(x, z, hx, hz, elapsed) {
+    loadSignalEdges();
     let best = Infinity;
     for (const s of signalEdges) {
       const rx = s.x - x, rz = s.z - z;

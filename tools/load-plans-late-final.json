@@ -1,0 +1,31 @@
+{
+ "tag": "final",
+ "realHeaders": true,
+ "arms": {
+  "A": ".load/base",
+  "B": ".load/late"
+ },
+ "rounds": 3,
+ "order": "AB",
+ "settings": [
+  {
+   "name": "desk-cold",
+   "viewport": "1600x900",
+   "query": "?liveDate=2026-11-26&liveClock=2026-11-26T17:00:00Z",
+   "net": null,
+   "tailSec": 60,
+   "probe": "(async () => { const L = window.__CITY_APP && window.__CITY_APP.late; if (L && L.done) await Promise.race([L.done, new Promise((r) => setTimeout(r, 120000))]); return JSON.stringify(L ? { built: L.built, ms: L.ms, log: L.log, failed: L.failed, slow: L.build.slow, timings: L.build.timings, stats: L.build.stats } : { none: true }); })()"
+  },
+  {
+   "name": "phone-cold",
+   "viewport": "412x915",
+   "dpr": 2.625,
+   "mobile": true,
+   "cpuThrottle": 4,
+   "query": "?quality=low&liveDate=2026-11-26&liveClock=2026-11-26T17:00:00Z",
+   "net": null,
+   "tailSec": 60,
+   "probe": "(async () => { const L = window.__CITY_APP && window.__CITY_APP.late; if (L && L.done) await Promise.race([L.done, new Promise((r) => setTimeout(r, 120000))]); return JSON.stringify(L ? { built: L.built, ms: L.ms, log: L.log, failed: L.failed, slow: L.build.slow, timings: L.build.timings, stats: L.build.stats } : { none: true }); })()"
+  }
+ ]
+}

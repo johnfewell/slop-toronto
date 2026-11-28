@@ -35,7 +35,15 @@ const WIDEN = 16; // createRoadPaintMaterial widens a thin strip up to 16x its w
 // The vertex arrays of one cell's mesh
 const newCell = (surface) => ({ surface, position: [], side: [], paint: [], colors: [], index: [] });
 
+// Built in steps (a generator that yields in each of its loops over the roads) for the page's late build, js/late-build.js; `buildRoadPaint` runs it through
 function buildRoadPaint(scene, network) {
+  const steps = buildRoadPaintSteps(scene, network);
+  let r;
+  do r = steps.next(); while (!r.done);
+  return r.value;
+}
+
+function* buildRoadPaintSteps(scene, network) {
   const cells = new Map();
   const cellAt = (x, z, surface) => {
     const size = surface ? SURFACE_CELL : PAINT_CELL;
@@ -135,6 +143,7 @@ function buildRoadPaint(scene, network) {
 
   // Lines along every street as built (the network's paintEdges)
   for (const [e, back] of roadsOf(network.paintEdges || network.edges)) {
+    yield 'paint';
     const firstLine = lines.length;
     // Lanes of both directions, measured to the right of e, left to right
     const lanes = e.lanes.map((o) => ({ o, dir: 1 }));
@@ -172,6 +181,7 @@ function buildRoadPaint(scene, network) {
   // Stop bars and crossings where the traffic stops: the routed network's edges and stop lines (the streets routing
   // dropped would paint second crossings over the same corners)
   for (const [e, back] of roadsOf(network.edges)) {
+    yield 'paint';
     // Stop bars across the lanes arriving at a signalised junction's stop line, from the centre line (or median) to the
     // curb
     for (const f of back ? [e, back] : [e]) {
@@ -190,6 +200,7 @@ function buildRoadPaint(scene, network) {
   // The midblock crossings (network.midCrossings): a zebra curb to curb; at a pedestrian crossover the yield line of
   // "shark's teeth" across each approach a few metres before it, and at a midblock signal a stop bar
   for (const c of network.midCrossings || []) {
+    yield 'paint';
     const e = c.stops[0].e;
     const s = c.stops[0].s;
     across(e, s, -c.half, c.half, CROSSWALK - 0.3, WHITE, 1.2, 0.5);
@@ -205,6 +216,7 @@ function buildRoadPaint(scene, network) {
   // a raised island (docs/road-medians.md). Ontario marks a gore with a solid white edge line and diagonal hatching
   // (a 0.2 m edge, 0.3 m bars every 1.6 m at 45 degrees to the gore's long side)
   for (const flat of (window.CITY.GEO && window.CITY.GEO.gores) || []) {
+    yield 'paint';
     const ring = [];
     for (let i = 0; i + 1 < flat.length; i += 2) ring.push([flat[i], flat[i + 1]]);
     if (ring.length < 3) continue;
@@ -242,6 +254,7 @@ function buildRoadPaint(scene, network) {
   // At a simple bend, corresponding offset lines meet at a bounded mitre, without an intersection-sized gap
   // (line ends are [x, y, z])
   for (const roadsAtBend of bends.values()) {
+    yield 'paint';
     if (roadsAtBend.length !== 2) continue;
     const [a, b] = roadsAtBend;
     const sign = a.end === b.end ? -1 : 1;
@@ -282,6 +295,7 @@ function buildRoadPaint(scene, network) {
 
   // Continue the same dash phase around bends, even when adjacent road edges point in opposite directions
   for (const line of lines) {
+    yield 'paint';
     // an unmatched marking keeps its original gap instead of extending towards a curb at a sharp bend
     for (const end of [0, 1]) {
       if (!line.joins[end]) line.ends[end] = at(line.e, end ? line.e.len - 0.9 : 0.9, line.o);
@@ -289,6 +303,7 @@ function buildRoadPaint(scene, network) {
     line.len = Math.hypot(line.ends[1][0] - line.ends[0][0], line.ends[1][2] - line.ends[0][2]);
   }
   for (const root of lines) {
+    yield 'paint';
     if (root.phase !== undefined) continue;
     root.phase = 0;
     root.flow = 1;
@@ -363,7 +378,8 @@ function buildRoadPaint(scene, network) {
   // Toronto's bikeways: lanes, tracks, crossrides & symbols, the trails' surfaces (cycling.js); the pavement symbols'
   // many small strips go in with the paint (`symbolStrip`: strips down to 2 cm)
   const symbolStrip = (...args) => stripMin(0.02, ...args);
-  if (window.CITY.bikePaint) window.CITY.bikePaint({ strip, ribbon, symbolStrip, WHITE, YELLOW });
+  if (window.CITY.bikePaintSteps) yield* window.CITY.bikePaintSteps({ strip, ribbon, symbolStrip, WHITE, YELLOW });
+  else if (window.CITY.bikePaint) window.CITY.bikePaint({ strip, ribbon, symbolStrip, WHITE, YELLOW });
 
   // One mesh per cell: the surfaces' first (drawn first: the trails' centre lines go over them), all in one material
   const group = new THREE.Group();
@@ -371,7 +387,9 @@ function buildRoadPaint(scene, network) {
   const material = createRoadPaintMaterial(PAINT_CULL);
   const first = new Map();
   let vertices = 0;
+  yield 'cells';
   for (const c of [...cells.values()].sort((p, q) => q.surface - p.surface)) {
+    yield 'cell';
     const n = c.position.length / 3;
     const normal = new Float32Array(c.position.length);
     for (let i = 1; i < normal.length; i += 3) normal[i] = 1;
@@ -403,5 +421,5 @@ function buildRoadPaint(scene, network) {
   return group;
 }
 
-Object.assign(window.CITY, { buildRoadPaint });
+Object.assign(window.CITY, { buildRoadPaint, buildRoadPaintSteps });
 })();

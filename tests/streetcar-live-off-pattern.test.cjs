@@ -79,8 +79,10 @@ test('a bus of the same route number (504C on King) is never drawn as a streetca
 });
 
 // freeRuns: the track no timetable pattern runs on becomes runs of its own (makeTrack stubbed to the polyline)
-const freeCode = src.match(/\nfunction freeRuns\([^]*?\n\}\n/)[0];
-const freeRuns = new Function('makeTrack', `${freeCode}; return freeRuns;`)((poly) => ({ pts: poly.map((p) => ({ ...p, y: 0 })), len: 0, stops: [], signals: [] }));
+const freeCode = src.match(/\nfunction\*? freeRuns\([^]*?\n\}\n/)[0];
+// (a generator since the late build, js/late-build.js: run to its end)
+const freeSteps = new Function('makeTrack', `${freeCode}; return freeRuns;`)((poly) => ({ pts: poly.map((p) => ({ ...p, y: 0 })), len: 0, stops: [], signals: [] }));
+const freeRuns = (G, routes) => { const steps = freeSteps(G, routes); let r; do r = steps.next(); while (!r.done); return r.value; };
 function graphOf(chain) {
   const nodes = chain.map(([x, z]) => ({ x, z, out: [] })), arcs = [];
   for (let i = 0; i + 1 < nodes.length; i++) {

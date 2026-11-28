@@ -191,11 +191,7 @@ Frames over 50 ms in the first 10 s after ready are another thing and are the pa
 
 ### What is left
 
-- **The transit layer and traffic after the first frame (jf-xgi) was not done, and the numbers say why.** It was 4.6 s (streetcars, buses, rail, subway 2.5 s and traffic 2.1 s on desktop). The scans above took 0.7 s off the transit part (streetcars and buses 1.8 s to 1.1 s together;
-  the rail corridor 0.55 s and the subway 0.16 s are mesh building). What remains cannot go behind the first frame without a hitch: the builders are single calls of 0.15 to 0.8 s (`createTrafficSystem` 2.1 s of road network and pedestrian routes), so one frame would
-  take that long unless each is rewritten as a generator that yields (the landmark outlines already are: `footprintCollidersSteps`), and the road network, the colliders and the audio they share would have to tolerate arriving late.
-  A rewrite per builder, each 0.2 to 2 s: the crossings' sidewalk lines (`acrossMid`, 0.8 s desktop, 1.0 s phone, st-1pxn: the pedestrian signals ask for every crossing's tracks at the start, so they need a cheaper "would it have tracks" answer first), the landmark colliders
-  (0.35 s desktop, 1.3 s phone), tennis and rinks, High Park's ground cover (0.4 s, 1.4 s phone) and the rail corridor by distance on demand.
+- **The transit layer and traffic after the first frame (jf-xgi): done, see the last section.**
 - Not mine, in the table: the shader compile and warm-up (5.0 s desktop, 11.9 s phone: st-z1g5), the ground (`cityGrid` 3.0 s, 4.5 s phone: st-wa52), the culling's far band (1.2 s: the perf pass), the building drawing (`blocks` 3.2 s: the presets).
 - The 1.7 s of garbage collection inside the start-up and the 3 to 4 GB heap behind the stutter: the cure for both is allocating less (the building plans, the node caches, the colliders as objects).
 - The city database by region (jf-qet): untouched; it is a slow-link win.
@@ -219,3 +215,70 @@ The last module arrives earlier (phone on the 25 Mbps link: 4.2 s against 1.8 s)
 On a teleport (`jump` in `js/traffic.js` `update`) every pedestrian is placed in one frame, and the first sidewalk line of each street is worked out then: about 50 ms of the 130 to 150 ms frame 0.6 s after a teleport downtown. Spreading the placement over the next frames
 (5 ms a frame, the jump's rules kept, only once the page is ready) took the worst frame in the 19 s after the teleport from 136 / 141 / 134 ms to 130 / 112 / 116 ms and one of the two frames over 100 ms in each run, with the rest of that frame (the new area's first render, 55 ms) still there. Three pairs, uncapped frames
 (`tools/load-plans-teleport-crowd.json`). Not worth a change in how a crowd appears; the change is in the notes of jf-qet if the new area's first render ever goes.
+
+## The traffic and the transit layer after the first frame (jf-xgi, 28 November 2026)
+
+The page is ready without the road network, the cars' and people's logic, the parked cars, the road works, the crossing signals, the streetcars, the buses, the rail
+corridor and the road paint (4.2 s of the 22.9 s on desktop, profiled on main `03a26491`: the road network 0.8 s and the midblock crossings' sidewalk lines 0.7 s
+inside `createTrafficSystem` 2.1 s, streetcars 0.7 s, buses 0.6 s, rail 0.4 s, road paint 0.2 s, parked cars 0.1 s, crossing signals 0.15 s). They are built a few milliseconds a
+frame once the first frame is drawn (`js/late-build.js`, `buildTrafficAndTransit` in `js/main.js`).
+
+### How
+
+- **Steps, not a worker.** The outputs are graphs of objects that point at each other (nodes and edges, tracks that `before` and `after` each other), not plain data, so each builder is a
+  generator that yields between its parts and inside its long loops (`buildRoadNetworkSteps`, `createTrafficSystemSteps`, `createStreetcarsSteps`, `createTransitBusesSteps`,
+  `createRailCorridorSteps`, `buildParkedCarsSteps`, `buildPedestrianSignalsSteps`, `buildRoadPaintSteps`, `bikeLaneShiftSteps`, `bikePaintSteps`, `auditPatioLanesSteps`, the pedestrian routes'
+  `alongSteps`, `acrossMidSteps` and `detourSteps`). The plain function of each name still exists and runs its generator to the end (the tests and `?late=0` use it), so the result is the same
+  graph: `tools/frames/road-network-bench.mjs --hash` and a comparison with the old function on the crossings and stops give identical hashes. `createLateBuild().tick(spare)` (called once a frame,
+  after the render is submitted) runs steps for two thirds of the frame's spare time (5 to 8 ms), the longest steps first checked against what was left of the slice.
+- **The cars, buses and people are still made at start-up** (up to `yield 'visuals'` in `createTrafficSystemSteps`): their meshes, materials and lights are drawn in the first frame's compile and warm-up,
+  and a pipeline built later is a 10 to 60 ms stall on its first draw. The first version let `main.js` take only the first yield, which put them in the late build: ready was as early, but a
+  stall of 200 ms (750 ms on the phone profile) came 0.3 to 1.1 s after ready while the traffic materials built (found with `?compilelog=1`). What is late is the road network and everything on it.
+- **Colliders** (parked cars, road works, crossing poles, the rail embankments) join through `WorldCollision.swap` (the controllers add them to their cells).
+- **Things that ask before it is there.** `trafficSystem` is a shell (`createLateShell`) whose `cars`, `buses` and `peds` arrays are the ones the real system fills in place, so the audio, the map and the
+  tour guide keep their references; `update` does nothing until everything is built (nobody drives before the buses' routes, the streetcars and the rail are in); `setHour` and the audio's collision listener
+  wait and are handed over. The tour guide reads the signalised stop lines the first time it needs them. `streetcarRide` is made once the streetcars are; a ride asked for before that (`#ride=504`, the
+  teleport menu) waits for `window.__CITY_APP.late.done`. The map's radar skips cars that are not on a street. Captures wait for `late.built` too (`tools/capture.mjs`; `CAPTURE_NO_LATE_WAIT=1` does not).
+- **What the builders make joins the scene in a stage**: hidden, joined to the culling (`setupSceneCulling` with `append`), the meshes drawn at nothing 1 to 4 a frame (so their pipelines build before they
+  show: one a frame where frames are slow), then moved to the scene's top level. The sidewalk lines round the player are built before the cars and people start (`warmSteps`): the first update did it in
+  one 50 to 100 ms frame.
+- **Cheaper as well as later**: the midblock crossings' sidewalk lines were built eagerly and all at once in `createPedestrianRoutes` (0.7 s); `stepped` leaves them to the steps. The crossing sites in
+  `road-network.js` were tested against every edge (a second on the laptop); a 64 m grid of the edges, in the same order, took the build from 2.5 to 1.4 s of CPU.
+
+### Paired cold runs (Mac mini, fast link, interleaved, three each; A = main `03a26491`, B = this branch)
+
+| | A ready (s) | B ready (s) | Gain | A first frame | B first frame | Traffic and transit built, after the first frame |
+|---|---|---|---|---|---|---|
+| Desktop | 22.95 (22.74 to 23.14) | 18.61 (18.57 to 18.79) | **-4.3 s (19%)** | 22.60 | 18.23 | 20 s |
+| Phone profile | 37.12 (36.70 to 37.64) | 30.59 (30.52 to 30.70) | **-6.5 s (18%)** | 36.84 | 30.31 | 43 s |
+
+The build takes 4.8 s of the main thread on desktop, 20 s of it after ready, the cars and people appearing when it ends (the streets are empty and unpainted until the road paint lands, a few seconds
+before). On the 4x slower phone profile it takes 43 s. The time to the first picture falls by the same amount, since ready is the first frame plus 0.3 s.
+
+Frames in the 60 s after ready (the chart: `docs/images/transit-first-frame-frames-desktop.png`, `transit-first-frame-frames-phone.png`): on desktop, the first 5 s have the same stalls in both builds (a 100 ms frame 0.4 s after ready, the park's
+build at 4 to 5 s); the build itself adds a frame or two of 50 to 67 ms in a run, and nothing over 100 ms that is not in the first seconds of the old build too. Its longest single step is 35 to 39 ms. **On the phone
+profile it is not clean**: the build adds about 25 frames of 67 to 150 ms in the 43 s it takes (A has 39 to 45 over 50 ms in a minute, B 61 to 74): its steps are 4x as long there (the longest 57 to 78 ms),
+and the first draws of the meshes it adds are pipeline builds. The clusters are the pedestrian crossings' sidewalk lines (17 s after ready), the rail corridor and road paint (34 to 36 s) and the stage's meshes
+(38 to 43 s).
+
+Frame time with everything built (downtown street and High Park woods, 20 s each, uncapped, same mini): p50 15.9 / 17.2 ms before, 15.7 / 17.1 after; p95 27 / 19.1 before and 36 / 21.3 after (the downtown p95 reads higher
+after by a few frames of a 20 s record; p99 37 / 39.3 before, 37 / 40 after; max 38.6 / 48.9 after).
+Stills 12 s after the build, downtown and High Park: `docs/images/transit-first-frame-still-downtown-before.png` and `-after.png` (and `-highpark-`): markings, crossings, signals, people and a bus are there in the after
+picture; the cars and people are placed at random, so two pictures differ by who is in view.
+
+### Checks
+
+- `npm test`: all pass (1,923 tests, 10 skipped as on main; the three that read `main.js`, `streetcars.js` or `freeRuns` by their text were changed for the generator names; `tests/late-build.test.mjs` is new).
+- `tools/check-tier-shaders.mjs` on the laptop (the final build): high, medium, low and phone clean, the late build finished on each (18, 10, 11 and 9.5 s after the first frame on a loaded laptop). The only new console lines are
+  two "Draw with an index count of 0 is unusual" warnings (the stage's meshes drawn at nothing).
+- `?late=0` (the old order: everything built before the first frame) on the laptop: the network, 24 cars on the streets, 129 streetcars, the buses and the rail corridor all there, no errors.
+- The Mac mini's queue was full of other agents' runs, so the timing and frame-time pairs above were taken on the build before the last two changes (`detourSteps` and the stage's meshes warmed 1 to 4 a frame), which touch
+  only the build's own steps. The laptop was at a load average of 23 to 28 when the pairs were tried there (ready from 21 to 34 s in the same build), so no timing from it is used.
+
+### What is left
+
+- The phone profile: the steps that are 20 to 50 ms on desktop are 80 to 200 ms there. The detour search (`detourSteps`, a row at a time), the rail corridor's tiles and the road paint are the next to cut,
+  or the build could wait for the first idle second on a phone.
+- The traffic appears all at once when the build ends (about 20 s after ready on desktop). A fade or a trickle of spawns would be nicer; the vehicles pop in far from the camera as well as near it.
+- The 1.1 s stalls with the main thread idle at 0.3 to 1 s after ready (the park detail's pipelines, GPU process) are in both builds.
+- The audio's streetcar sources and the minimap are only checked by the tests that exist; there is no capture that rides a streetcar within the first 40 s.

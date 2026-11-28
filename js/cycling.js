@@ -335,7 +335,14 @@ const CHEVRONS = [[[-0.32, 0], [0, 0.22], [0.32, 0]], [[-0.32, 0.3], [0, 0.52], 
 
 // The paint goes into road-paint.js's cells: the lines & surfaces (strip, ribbon) and the pavement symbols' many small
 // strips (symbolStrip: solid, down to 2 cm long)
-function bikePaint({ strip, ribbon, symbolStrip, WHITE, YELLOW }) {
+// (a generator that yields every few bands for the page's late build, js/late-build.js; `bikePaint` runs it through)
+function bikePaint(tools) {
+  const steps = bikePaintSteps(tools);
+  let r;
+  do r = steps.next(); while (!r.done);
+  return r.value;
+}
+function* bikePaintSteps({ strip, ribbon, symbolStrip, WHITE, YELLOW }) {
   // a symbol at distance s along P, centred v from the curb, stretched sy along the lane (flip: facing back)
   const symbol = (P, s, v, lines, w, sy, flip = false) => {
     const q = at(P, s);
@@ -348,7 +355,9 @@ function bikePaint({ strip, ribbon, symbolStrip, WHITE, YELLOW }) {
     }
   };
   let symbols = 0;
+  let bandsSeen = 0;
   for (const b of BANDS) {
+    if (++bandsSeen % 12 === 0) yield 'bikePaint';
     const { P, kind } = b;
     const len = P.len;
     if (b.cross) {
@@ -419,7 +428,9 @@ function bikePaint({ strip, ribbon, symbolStrip, WHITE, YELLOW }) {
   }
   // Multi-use trails: their asphalt over the parks & promenades (solid, a little above the paving), and their crossings
   let trailKm = 0;
+  yield 'trails';
   for (const [w, surface, level, flat] of DATA.trails) {
+    yield 'trail';
     const P = prepare(flat, true, level ? SW_TOP : null);
     if (!P) continue;
     if (level) {
@@ -578,7 +589,14 @@ let ROUTED_GRID = reserveGrid;
 // Shift (or, where the road is too narrow, drop) the lanes of each edge that would run in a bikeway. An edge's lanes
 // are offsets to the right of its line, sorted; the bikeways along it bound them from the right (a curb on the right
 // of the traffic) or the left (a one-way street's left curb, Adelaide's track). Returns the edges changed.
+// (a generator that yields every few edges for the page's late build, js/late-build.js; `bikeLaneShift` runs it through)
 function bikeLaneShift(edges) {
+  const steps = bikeLaneShiftSteps(edges);
+  let r;
+  do r = steps.next(); while (!r.done);
+  return r.value;
+}
+function* bikeLaneShiftSteps(edges) {
   let shifted = 0, dropped = 0, detoured = [];
   // the bounds the bikeways (as built: grid) set an edge's lanes, from the right (hi) and the left (lo)
   const bounds = (e, grid) => {
@@ -603,7 +621,9 @@ function bikeLaneShift(edges) {
     }
     return [hi, lo];
   };
+  let edgesSeen = 0;
   for (const e of edges) {
+    if (++edgesSeen % 30 === 0) yield 'bikeLanes';
     if (!e.lanes.length || Math.min(e.h0 || 0, e.h1 || 0) > 2) continue;
     let [hi, lo] = bounds(e, ROUTED_GRID);
     if (hi === Infinity && lo === -Infinity) continue;
@@ -706,7 +726,7 @@ const MAP_ORDER = [K.signed, K.sharrow, K.parkRoad, K.contraflow, K.lane, K.buff
 const MAP_LINES = (DATA.map || []).map(([kind, flat]) => ({ kind, flat, style: MAP_STYLE[kind] || ['#3fae49', 0.7, null] }))
   .sort((a, b) => MAP_ORDER.indexOf(a.kind) - MAP_ORDER.indexOf(b.kind));
 
-Object.assign(window.CITY, { bikePaint, bikeSeparatorGeometries, buildBikePosts, bikeLaneShift, bikewayIntrusion,
+Object.assign(window.CITY, { bikePaint, bikePaintSteps, bikeSeparatorGeometries, buildBikePosts, bikeLaneShift, bikeLaneShiftSteps, bikewayIntrusion,
   routedBikewayIntrusion, routeRoundPatios, patioRows, bikeSeparatorRuns: separatorRuns, BIKE_DETOUR: DETOUR, bikeDetourStats: detourStats,
   BIKE_WIDTHS: { LINE_AT, TRACK_W, TRACK2_W, SEP_W, RESERVE }, BIKE_MAP_LINES: MAP_LINES, CYCLING_BANDS: BANDS });
 })();
