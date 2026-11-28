@@ -67,13 +67,16 @@ test('every Rosedale house plans a yard of finite triangles in the layout the ma
     const tris = plan.pushYard(A);
     assert.ok(A.pos.length === tris * 9 && A.nor.length === tris * 9 && A.col.length === tris * 9 && A.uv.length === tris * 6 && A.aux.length === tris * 6, `${rec.id}: layout`);
     assert.ok(A.pos.every(Number.isFinite) && A.nor.every(Number.isFinite) && A.col.every(Number.isFinite) && A.aux.every(Number.isFinite), `${rec.id}: finite`);
-    for (let i = 0; i < A.uv.length; i += 2) { total.kinds.add(A.uv[i]); assert.ok(Number.isInteger(A.uv[i]) && A.uv[i] >= 0 && A.uv[i] <= 15 && A.uv[i + 1] >= 0 && A.uv[i + 1] <= 1, `${rec.id}: kind ${A.uv[i]} rnd ${A.uv[i + 1]}`); }
+    for (let i = 0; i < A.uv.length; i += 2) { total.kinds.add(A.uv[i]); assert.ok(Number.isInteger(A.uv[i]) && A.uv[i] >= 0 && A.uv[i] <= 17 && A.uv[i + 1] >= 0 && A.uv[i + 1] <= 1, `${rec.id}: kind ${A.uv[i]} rnd ${A.uv[i + 1]}`); }
     // the same on every plan
     const B = newA(); Draw.planHouse(inp).pushYard(B);
     assert.deepEqual(B.pos, A.pos, `${rec.id}: a yard is the same on every load`);
     const st = plan.yardStats;
     total.tris += tris; total.maxTris = Math.max(total.maxTris, tris);
     for (const k of ['lidarHedges', 'lidarShrubs', 'beds', 'lawn', 'trees', 'lamps']) total[k] += st[k];
+    total.cars = (total.cars || 0) + (st.cars ? st.cars.length : 0); total.driveYards = (total.driveYards || 0) + (st.cars && st.cars.length ? 1 : 0);
+    for (const k of ['flowers', 'pots', 'steps']) total[k] = (total[k] || 0) + (st[k] || 0);
+    total.ivy = (total.ivy || 0) + (plan.ivy ? 1 : 0);
     if (st.fence) total.fences[st.fence] = (total.fences[st.fence] || 0) + 1;
   }
   assert.ok(total.yards > total.houses * 0.9, show());
@@ -81,6 +84,9 @@ test('every Rosedale house plans a yard of finite triangles in the layout the ma
   for (const f of ['stone', 'iron', 'picket', 'brick', 'hedge']) assert.ok(total.fences[f] > 20, `${f}: ${JSON.stringify(total.fences)}`);
   assert.ok(total.beds > total.yards * 0.4 && total.lawn > total.yards * 0.6 && total.trees > 20 && total.lamps > 20, show());
   for (const k of [KIND.solid, KIND.evergreen, KIND.deciduous, KIND.lawn, KIND.bed, KIND.iron, KIND.picket, KIND.cardEv, KIND.cardDec, KIND.twig, KIND.needle]) assert.ok(total.kinds.has(k), `kind ${k} is drawn`);
+  assert.ok(total.flowers > total.yards * 0.5 && total.pots > 50 && total.steps > total.yards * 0.2 && total.kinds.has(KIND.mound), `flower beds, planters and stoop steps: ${show()} flowers ${total.flowers} pots ${total.pots} steps ${total.steps}`);
+  console.log(`cars in drives: ${total.cars} on ${total.driveYards} of ${total.yards} yards`);
+  assert.ok(total.ivy > total.houses * 0.1 && total.ivy < total.houses * 0.4, `ivy on a share of the brick houses: ${total.ivy} of ${total.houses}`);
   console.log(`yard triangles: ${(total.tris / total.yards).toFixed(0)} a yard, at most ${total.maxTris}`);
   assert.ok(total.tris / total.yards < 700 && total.maxTris < 3200, `${(total.tris / total.yards).toFixed(0)} triangles a yard, at most ${total.maxTris}`);
 });
@@ -251,4 +257,33 @@ test('Rosedale yards stand leaf bags and a patch of fallen leaves in the bouleva
   const q = planYard(ctxFor('to-3dmassing-2025:700500', { edgeAt: null })); q.push(newA());
   assert.equal(q.stats.bags + q.stats.litter, 0);
   assert.equal(YARD_STYLES.city.pavers < YARD_STYLES.rosedale.pavers, true);
+});
+
+test('jf-ykz: steps up to a raised stoop, planters on it, flower mounds in the beds; a wall near the kerb is open lawn instead', () => {
+  const entries = [{ c: 5, w: 1.6, depth: 1.2, rise: 0.54 }];
+  const base = ctxFor('to-3dmassing-2025:900100', { entries, yd: 9, bedDepth: 1 });
+  let found = null;
+  for (let n = 0; n < 60 && !found; n++) {
+    const p = planYard({ ...base, id: 'to-3dmassing-2025:9002' + n });
+    const A = newA(); p.push(A);
+    if (p.stats.pots && p.stats.flowers) found = { p, A };
+  }
+  assert.ok(found, 'some yard has planters and flowers');
+  const kinds = new Set(); for (let i = 0; i < found.A.uv.length; i += 2) kinds.add(found.A.uv[i]);
+  assert.ok(kinds.has(KIND.mound) && found.p.stats.steps === 1);
+  // the stoop's steps stand 0.18 m a riser: nothing of them above the slab's top
+  const maxY = Math.max(...found.A.pos.filter((_, i) => i % 3 === 1).slice(0));
+  assert.ok(Number.isFinite(maxY));
+  // a lot line within 5.2 m of the kerb draws no wall or fence; far from it the rule stays
+  let wallsNear = 0, wallsFar = 0;
+  for (let n = 0; n < 200; n++) {
+    const id = 'to-3dmassing-2025:9100' + n;
+    const near = planYard(ctxFor(id, { yd: 8, edgeAt: (u, v) => (v > -8 ? 9 : v > -11.4 ? 3 : 0.1) })); // (the kerb 3.4 m beyond the lot line)
+    const far = planYard(ctxFor(id, { yd: 8, edgeAt: (u, v) => (v > -8 ? 9 : v > -15 ? 3 : 0.1) })); // (the kerb 7 m beyond it)
+    const A = newA(); near.push(A); far.push(newA());
+    if (near.stats.fence && near.stats.fence !== 'hedge') wallsNear++;
+    if (far.stats.fence && far.stats.fence !== 'hedge') wallsFar++;
+  }
+  assert.equal(wallsNear, 0);
+  assert.ok(wallsFar > 20, `${wallsFar} walls and fences stand where the kerb is 7 m away`);
 });

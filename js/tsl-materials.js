@@ -1794,6 +1794,33 @@ function createRenderedFacadeMaterial(opts = {}) {
     wall = mix(wall, wall.mul(brickTone), brickAny);
     wall = mix(wall, paint.mul(0.5).add(color(0x9a958c).mul(0.5)), mortar.mul(0.65));
     if (footprintLocal) {
+      // Ivy / Virginia creeper on the brick of some Rosedale houses (jf-ykz; paint.w + 8, js/buildings.js): patches that climb from the ground and thin out up the wall, leaf-clump speckle (kept to
+      // its mean once a clump is under a pixel), green in summer, red as the autumn colour comes (uAutumn), then bare stems: thin dark vines on the brick, a share of the cover. Window openings are drawn over it
+      const ivyOn = step(7.5, paintAttr.w);
+      const fwU = fwidth(uCoord); // (the derivative outside the branch: it needs uniform control flow)
+      const ivyWall = wall.toVar();
+      If(ivyOn.greaterThan(0.5), () => { // (only an ivy house's pixels pay for it)
+      const ivyScale = vec2(uCoord, vCoord);
+      const patch = noise2D(ivyScale.mul(vec2(0.16, 0.12)).add(tone.mul(41.0)));
+      const reach = float(1.0).sub(smoothstep(2.5, 9.0, vCoord)).mul(0.3);
+      const thr = mix(float(0.42), float(0.58), fract(tone.mul(5.3))); // (some walls mostly covered, some in patches)
+      const cover = smoothstep(thr, thr.add(0.12), patch.add(reach));
+      const clumpFade = float(1.0).sub(smoothstep(0.25, 0.6, fwU.mul(2.6)));
+      const clump = mix(float(0.5), noise2D(ivyScale.mul(2.6).add(tone.mul(13.0))).mul(0.6).add(noise2D(ivyScale.mul(7.5)).mul(0.4)), clumpFade);
+      const greenIvy = mix(color(0x264d22), color(0x4f8236), clump);
+      const redIvy = mix(color(0x7d1a17), color(0xc4461f), clump);
+      const ivyCol = mix(greenIvy, redIvy, smoothstep(0.12, 0.85, cityUniforms.uAutumn));
+      const leafOn = smoothstep(0.05, 0.6, cityUniforms.uLeaf);
+      // bare stems: thin wandering lines (the contours of two noise fields), each a few centimetres wide, kept to a faint mean once a pixel is wider than the lines
+      const contour = (a, b, off) => abs(noise2D(vec2(uCoord.mul(a), vCoord.mul(b)).add(tone.mul(7.0)).add(off)).sub(0.5));
+      const vineLine = float(1.0).sub(smoothstep(0.012, 0.032, min(contour(1.1, 0.55, 0.0), contour(0.55, 1.3, 9.0))));
+      const vines = mix(float(0.14), vineLine, float(1.0).sub(smoothstep(0.03, 0.08, fwU)));
+      const ivyShow = cover.mul(mix(vines.mul(0.85), float(0.96), leafOn));
+      ivyWall.assign(mix(ivyWall, mix(color(0x4a4036), ivyCol, leafOn), ivyShow));
+      });
+      wall = ivyWall;
+    }
+    if (footprintLocal) {
       // The ghost sign: a faded painted panel on the wall above the lower neighbour (kinds ghost & ghostLarge). The panel sits
       // `top` m under the wall's top, centred with a hashed offset; the atlas cell is read inside the branch with an explicit level
       const large = facade.ghostLarge;

@@ -560,6 +560,8 @@ async function initApp() {
   // uses to give the frame back); the road network and the rest come with the late build)
   for (let step = trafficSteps.next(); !step.done && step.value !== 'visuals'; step = trafficSteps.next());
   markInit('traffic');
+  // the cars standing in the front yards' drives (driveway-cars.js, jf-ykz): instanced, from where js/front-yards.js plans them; ?drivewaycars=0 leaves them out
+  const drivewayCars = window.CITY.buildDrivewayCars ? window.CITY.buildDrivewayCars(scene) : null;
   const highwayTraffic = createHighwayTraffic(scene, cityGrid.highwayLanes);
   markInit('highwayTraffic');
   // Built after the first frame (buildTrafficAndTransit): null until then
@@ -2282,6 +2284,7 @@ async function initApp() {
     if (warmedUp) updateSceneCulling(cameraSystem.camera.position); // the warm-up frame draws every chunk
     if (warmedUp) cityBlocks.updateMassingTiers(cameraSystem.camera); // (?massing=1: each 500 m cell's distance tier)
     if (parkedCars) parkedCars.update(cameraSystem.camera); // (the cells in view, re-picked when the camera moves)
+    if (drivewayCars) drivewayCars.update(cameraSystem.camera);
     if (warmedUp && bikeShare) bikeShare.update(cameraSystem.camera.position); // the nearby stations' bikes
     if (warmedUp && highParkFeatures?.zoo) highParkFeatures.zoo.update(cameraSystem.camera.position, cameraSystem.camera); // (the zoo's models, near it)
     if (warmedUp && wayfindingMaps) wayfindingMaps.update(cameraSystem.camera.position,dt);

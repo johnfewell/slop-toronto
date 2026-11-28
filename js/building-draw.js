@@ -443,6 +443,8 @@ export function planHouse(inp) {
   const wingH = storeys >= 2 ? Math.min(2, storeys - 1) * floorH : Math.min(eaveH, 2.7);
   const brickHex = weighted(D.wall, gr.brick);
   const brick = D.brickShare == null ? true : gr.shell < D.brickShare;
+  // ivy or Virginia creeper on the brick of a share of Rosedale's houses (jf-ykz): flagged to the wall shader by paint.w + 8 (js/buildings.js), green, then red, then bare stems by the season
+  const ivy = brick && !!inp.yard && /^rosedale/.test(inp.yard.style || '') && stream(id, 'ivy:wall')() < (inp.yard.style === 'rosedaleGrand' ? 0.3 : 0.22);
   const trimHex = weighted(D.trim, gr.trim);
   const roofHex = inp.roofHex != null ? inp.roofHex : weighted(D.roof.colors, gr.roofCol); // (a Rosedale house's roof colour is its style's, js/rosedale-houses.js LOOKS)
   const roofRgb = lin(roofHex), trimRgb = lin(trimHex), brickRgb = lin(brickHex), glassRgb = lin(0x1d262b);
@@ -625,8 +627,10 @@ export function planHouse(inp) {
       const sw = Math.max(doorW + 0.3, lerp(gr.stoopW, D.parts.stoop.width)), sd = lerp(gr.stoopD, D.parts.stoop.depth), c = (d0 + d1) / 2;
       if (!fenced({ u: c, out: sd }, 6.0)) continue;
       const hw = sw / 2;
-      records.push({ kind: 'stoop', rings: [[F.xz(c - hw, 0), F.xz(c - hw, -sd), F.xz(c + hw, -sd), F.xz(c + hw, 0)]], kinds: [WALL.lotLine, WALL.lotLine, WALL.lotLine, -1], base: y0, h: y0 + 0.36, capY: y0 + 0.36, brick: false, hex: 0xbdb9b0, variant, glass: 0, nearOnly: true });
-      stoops.push({ c, sw }); stats.stoops++;
+      // a Rosedale house stands on a raised ground floor (jf-ykz): its stoop is three risers up (0.54 m, 0.72 m on the grand ones), and the yard draws the treads
+      const rise = /^rosedale/.test((inp.yard && inp.yard.style) || '') ? (inp.yard.style === 'rosedaleGrand' ? 0.72 : 0.54) : 0.36;
+      records.push({ kind: 'stoop', rings: [[F.xz(c - hw, 0), F.xz(c - hw, -sd), F.xz(c + hw, -sd), F.xz(c + hw, 0)]], kinds: [WALL.lotLine, WALL.lotLine, WALL.lotLine, -1], base: y0, h: y0 + rise, capY: y0 + rise, brick: false, hex: 0xbdb9b0, variant, glass: 0, nearOnly: true });
+      stoops.push({ c, sw, sd, rise }); stats.stoops++;
     }
   }
 
@@ -688,7 +692,7 @@ export function planHouse(inp) {
       if (inp.yard.park && yd >= 4) { // a licensed front-yard pad: beside the walk, at the street end of the yard
         const a = side < 0 ? u0 + 0.4 : u1 - 0.4 - dw;
         drive = { u0: a, u1: a + dw, to: -0.5, rgb: lin(0x6c6b68) };
-      } else if (lotW > 0 && room(side) >= dw + 0.6 && gr.yDrive < 0.3) { // a side drive, along the house to the back
+      } else if (lotW > 0 && room(side) >= dw + 0.6 && gr.yDrive < (/^rosedale/.test(inp.yard.style || '') ? 0.42 : 0.3)) { // a side drive, along the house to the back
         const a = side < 0 ? u0 - 0.3 - dw : u1 + 0.3, to = Math.min(Dp, 8);
         drive = { u0: a, u1: a + dw, to, rgb: lin(0x56565a) };
       }
@@ -699,7 +703,8 @@ export function planHouse(inp) {
       for (const v of vestibules) avoid.push([v.c - v.vw / 2 - 0.1, v.c + v.vw / 2 + 0.1]);
       for (const q of stoops) avoid.push([q.c - q.sw / 2 - 0.1, q.c + q.sw / 2 + 0.1]);
       for (const q of porticoes) avoid.push([q.c - q.w / 2 - 0.1, q.c + q.w / 2 + 0.1]);
-      yard = planYard({ F, id, y0, u0, u1, partyL, partyR, yd, lotW, extra, edgeAt: yardEdgeAt(inp.edgeDist, F), gap: [c - 0.7, c + 0.7], avoid, drive, style: inp.yard.style || 'rosedale', canopy: inp.yard.canopy, veg: inp.yard.veg, lift: inp.yard.lift || 0, brickRgb, lin, steps: porch ? { c, depth: porch.depth } : null });
+      yard = planYard({ F, id, y0, u0, u1, partyL, partyR, yd, lotW, extra, edgeAt: yardEdgeAt(inp.edgeDist, F), gap: [c - 0.7, c + 0.7], avoid, drive, style: inp.yard.style || 'rosedale', canopy: inp.yard.canopy, veg: inp.yard.veg, lift: inp.yard.lift || 0, brickRgb, lin, steps: porch ? { c, depth: porch.depth } : null,
+        entries: [...stoops.map((q) => ({ c: q.c, w: q.sw, depth: q.sd, rise: q.rise })), ...porticoes.map((q) => ({ c: q.c, w: q.w, depth: q.depth, rise: 0.36 }))] });
       stats.yards = 1;
     }
   }
@@ -920,7 +925,7 @@ export function planHouse(inp) {
     return W.tris;
   };
   return {
-    ok: true, lodRoof: true, ring: newRing, kinds, cover, variant, brickHex, brick, glass: gr.glass, eaveH, form, records, pushRoof, pushYard: yard ? yard.push : null, yardStats: yard ? yard.stats : null, stats,
+    ok: true, lodRoof: true, ring: newRing, kinds, cover, variant, brickHex, brick, ivy, glass: gr.glass, eaveH, form, records, pushRoof, pushYard: yard ? yard.push : null, yardStats: yard ? yard.stats : null, stats,
     frame: { A: [F.ax, F.az], t: [F.tx, F.tz], L: fe.len, u0, u1, z0, z1, partyL, partyR, edge: fi, shift: sh }
   };
   }

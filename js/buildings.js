@@ -1515,7 +1515,7 @@ function buildCityBlocks(scene) {
       // ?presets=debug: the per-building paint, set to the preset's debug colour (flat). A glass building (its own
       // curtain-wall material, which does not read paint) is drawn with the rendered facade so it takes the colour
       // too; its windows are the rendered facade's. No material, draw call or vertex attribute is added.
-      let recPaint = paint;
+      let recPaint = drawPlan && drawPlan.ivy ? [paint[0], paint[1], paint[2], paint[3] + 8] : paint; // (+ 8: ivy on the brick, js/tsl-materials.js)
       if (presetDebug && foot.preset) {
         const proto = window.CITY.BuildingPrototypes && window.CITY.BuildingPrototypes.byId[foot.preset];
         // (paint.w = -1 marks a debug building for the footprint material's roof rule, tsl-materials.js: its cap takes
@@ -1546,7 +1546,7 @@ function buildCityBlocks(scene) {
         // a drawn house: its outline with the front edge cut into door and window stretches, whole storeys to the eave in a
         // facade style of its own, its brick; the roof and the parts come below
         // (a shop keeps its outline, wall kinds and paint: the page's shop fronts stay as they are)
-        style = drawPlan.material || 0; variant = drawPlan.variant; if (drawPlan.brickHex != null) recPaint = [...linear(drawPlan.brickHex), drawPlan.glass + (drawPlan.brick ? 2 : 0)];
+        style = drawPlan.material || 0; variant = drawPlan.variant; if (drawPlan.brickHex != null) recPaint = [...linear(drawPlan.brickHex), drawPlan.glass + (drawPlan.brick ? 2 : 0) + (drawPlan.brick && drawPlan.ivy ? 8 : 0)];
         recRings = drawPlan.keep ? foot.rings : [drawPlan.ring, ...foot.rings.slice(1)]; recKinds = drawPlan.kinds;
         recCover = drawPlan.cover;
         recH = y0 + drawPlan.eaveH; recCap = recH - 0.05 - (bi % 5) * 0.012;
@@ -1576,13 +1576,13 @@ function buildCityBlocks(scene) {
           footRecords.push({
             // (the house's own centre: the part goes in the house's cell)
             cx, cz, style: 0, variant: r.variant, rings: r.rings, base: r.base, h: r.h, kinds: r.kinds,
-            capY: r.capY, tone: 0.5, seed: 0, paint: [...linear(r.hex), r.glass + (r.brick ? 2 : 0)], boxes: [], nearOnly: r.nearOnly !== false, cover: r.cover
+            capY: r.capY, tone: 0.5, seed: 0, paint: [...linear(r.hex), r.glass + (r.brick ? 2 : 0) + (r.brick && drawPlan.ivy ? 8 : 0)], boxes: [], nearOnly: r.nearOnly !== false, cover: r.cover
           });
           drawStats.extras++;
         }
         const rc = roofCellOf(cx, cz);
         if (drawPlan.lodRoof) { drawStats.roofTris += drawPlan.pushRoof(rc.near); drawPlan.pushRoof(rc.far, true); }
-        if (drawPlan.pushYard) { const sk = Math.floor(cx / YARD_SUB) + ',' + Math.floor(cz / YARD_SUB); let sub = rc.yardSubs.get(sk); if (!sub) rc.yardSubs.set(sk, sub = { x0: Math.floor(cx / YARD_SUB) * YARD_SUB, z0: Math.floor(cz / YARD_SUB) * YARD_SUB, jobs: [], mesh: null }); sub.jobs.push(drawPlan.pushYard); drawStats.yards = (drawStats.yards || 0) + 1; if (drawPlan.yardStats) (window.CITY.frontYardSites || (window.CITY.frontYardSites = [])).push(drawPlan.yardStats.site); } // (the sites: where a capture finds a yard, tools/shots/front-yards-others.json) // (a house's yard is written into its cell's mesh when the cell comes near, roofTiers)
+        if (drawPlan.pushYard) { const sk = Math.floor(cx / YARD_SUB) + ',' + Math.floor(cz / YARD_SUB); let sub = rc.yardSubs.get(sk); if (!sub) rc.yardSubs.set(sk, sub = { x0: Math.floor(cx / YARD_SUB) * YARD_SUB, z0: Math.floor(cz / YARD_SUB) * YARD_SUB, jobs: [], mesh: null }); sub.jobs.push(drawPlan.pushYard); drawStats.yards = (drawStats.yards || 0) + 1; if (drawPlan.yardStats) { drawPlan.yardStats.site.ivy = !!drawPlan.ivy; (window.CITY.frontYardSites || (window.CITY.frontYardSites = [])).push(drawPlan.yardStats.site); } } // (the sites: where a capture finds a yard, tools/shots/front-yards-others.json) // (a house's yard is written into its cell's mesh when the cell comes near, roofTiers)
         else drawStats.roofTris += drawPlan.pushRoof(rc.tall); // (towers, shops, places of worship: one roof, drawn at any distance the cell is in view)
       }
       const outer = foot.rings[0];

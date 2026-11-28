@@ -16,6 +16,7 @@
 //   13 paver      interlocking pavers on a drive (aux = metres along the house's axes): a running bond with joints, a tone a paver, snow on top (jf-qw7)
 //   14 leaf bag   a paper yard-waste bag at the curb, only between the leaves coming down and the snow (jf-qw7)
 //   15 maple card a Japanese maple's leaf card: deep red, crimson in autumn, then bare
+//   17 mound      a low perennial dome of a flower bed or a planter: leaves, flowers of the bed's colour in the growing season, dry brown with seed heads in autumn, gone in winter (jf-ykz)
 //   16 litter     fallen leaves on the boulevard: a ragged rectangle of yellow, orange and brown speckles, shown from the colour's peak until the snow (the lawn kind has them in it too)
 // Vertex attributes: position, normal, color (linear rgb), uv = (kind, random 0..1), aux = (metres along the run, height over its foot). Cards: aux = the card's own (s, t) 0..1.
 // A lawn or bed rectangle: aux = the metres from its centre, color = (half width, half depth, tone 0..1).
@@ -204,7 +205,7 @@ function createFrontYardMaterial() {
     });
 
     // 16 litter: leaf speckles on a ragged-edged rectangle (aux = metres from its centre, color = half sizes and a tone), a few leaves in the grass, more in patches; none out of season
-    If(k.greaterThan(16.0), () => {
+    If(k.greaterThan(16.0).and(k.lessThan(17.0)), () => {
       const d = min(vcol.x.sub(abs(aux.x)), vcol.y.sub(abs(aux.y)));
       const ragged = n3(vec3(wp.x.mul(1.3), wp.z.mul(1.3), rnd.mul(11.0))).sub(0.5).mul(1.6);
       const inside = smoothstep(0.0, 0.9, d.add(ragged));
@@ -223,6 +224,23 @@ function createFrontYardMaterial() {
       const tone = n3(wp.mul(9.0)).mul(0.5).add(0.75).mul(mix(float(0.8), float(1.0), aux.y));
       const lit = vcol.mul(tone);
       out.assign(vec4(snowOver(lit, wp.xz, up.mul(1.6)), a));
+    });
+    // 17 perennial mound (jf-ykz): a low dome of a flower bed or a planter. Leaves in the growing season, with flowers of the bed's colour (vcol) in spots; dry and brown in autumn with dark seed heads; gone
+    // in winter (a bare bed under its mulch or its snow). A ragged cut-out edge so it is not a ball
+    If(k.greaterThan(17.0).and(k.lessThan(18.0)), () => {
+      const grown = smoothstep(0.06, 0.5, U.uLeaf);
+      const dry = smoothstep(0.3, 0.85, U.uAutumn);
+      const q = wp.mul(8.0).add(rnd.mul(23.0));
+      const spot = n3(q);
+      const leaf = mix(mix(color(0x3f6a2c), color(0x5f8c3b), n3(wp.mul(5.0))), mix(color(0x8a7448), color(0x6b5636), n3(wp.mul(5.0))), dry);
+      const bloom = float(1.0).sub(smoothstep(0.25, 0.65, U.uAutumn)).mul(grown);
+      const bloomMask = step(0.57, spot).mul(smoothstep(0.1, 0.4, aux.y)).mul(bloom);
+      const seed = step(0.66, n3(q.mul(1.3).add(5.0))).mul(dry).mul(float(0.7));
+      const petal = vcol.mul(n3(wp.mul(17.0)).mul(0.35).add(0.85));
+      const body = mix(mix(leaf, petal, bloomMask), color(0x3a2a1c), seed);
+      const shade2 = mix(float(0.7), float(1.05), smoothstep(0.0, 0.8, aux.y));
+      const bite = step(float(0.8).sub(aux.y.mul(0.25)).add(rnd.mul(0.08)), n3(wp.mul(13.0).add(rnd.mul(7.0)))); // (the dome's edge breaks into leaf-sized bites)
+      out.assign(vec4(body.mul(shade2), grown.mul(float(1.0).sub(bite.mul(0.9)))));
     });
     return out;
   });

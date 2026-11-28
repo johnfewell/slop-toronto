@@ -13,20 +13,20 @@
 //   no two neighbours match, and a house is the same on every load.
 import { stream, weighted, lerp, clamp, shade } from './building-draw-kit.js';
 
-export const KIND = { solid: 0, evergreen: 1, deciduous: 2, lawn: 3, bed: 4, iron: 5, picket: 6, chain: 7, cardEv: 8, cardDec: 9, twig: 10, needle: 11, rock: 12, paver: 13, bag: 14, cardMaple: 15, litter: 16 };
+export const KIND = { solid: 0, evergreen: 1, deciduous: 2, lawn: 3, bed: 4, iron: 5, picket: 6, chain: 7, cardEv: 8, cardDec: 9, twig: 10, needle: 11, rock: 12, paver: 13, bag: 14, cardMaple: 15, litter: 16, mound: 17 };
 
 // The yard styles by neighbourhood and era. Weights of the lot line's treatment: [hedge, stone wall, brick wall, iron fence (on a low stone base), picket, chain-link, nothing].
 // A source: the streets of each neighbourhood from the photographs John named (Rosedale: stone walls with piers, cedar hedges, wrought iron; the Annex and Cabbagetown:
 // wrought iron and low pickets on narrow lots; Leslieville and Riverdale: pickets, chain-link, low brick; the Beaches: pickets and hedges).
 export const YARD_STYLES = {
-  rosedale: { line: [30, 22, 2, 14, 3, 0, 29], lawn: 0.88, beds: 0.7, shrubs: 0.8, tree: 0.2, maple: 9, lamp: 0.1, rocks: 1, pavers: 0.55, bags: 0.38, hedgeH: [1.2, 2.1], wallH: [0.6, 1.0] },
-  rosedaleGrand: { line: [30, 28, 2, 16, 1, 0, 23], lawn: 0.92, beds: 0.75, shrubs: 0.85, tree: 0.26, maple: 9, lamp: 0.16, rocks: 1.25, pavers: 0.7, bags: 0.42, hedgeH: [1.4, 2.3], wallH: [0.7, 1.1] },
-  annex: { line: [12, 6, 14, 30, 8, 0, 30], lawn: 0.6, beds: 0.65, shrubs: 0.7, tree: 0.04, lamp: 0.03, pavers: 0.1, bags: 0.12, hedgeH: [0.8, 1.4], wallH: [0.4, 0.7] },
-  cabbagetown: { line: [10, 4, 16, 34, 8, 0, 28], lawn: 0.5, beds: 0.7, shrubs: 0.7, tree: 0.03, lamp: 0.02, pavers: 0.1, bags: 0.1, hedgeH: [0.7, 1.2], wallH: [0.35, 0.6] },
-  eastEnd: { line: [10, 2, 10, 4, 34, 18, 22], lawn: 0.65, beds: 0.55, shrubs: 0.6, tree: 0.03, lamp: 0.0, pavers: 0.05, bags: 0.1, hedgeH: [0.7, 1.3], wallH: [0.3, 0.55] },
-  beaches: { line: [22, 4, 2, 3, 38, 6, 25], lawn: 0.75, beds: 0.6, shrubs: 0.65, tree: 0.05, lamp: 0.02, pavers: 0.05, bags: 0.12, hedgeH: [0.8, 1.6], wallH: [0.3, 0.5] },
-  postwar: { line: [22, 2, 6, 4, 8, 12, 46], lawn: 0.92, beds: 0.5, shrubs: 0.6, tree: 0.05, lamp: 0.02, pavers: 0.05, bags: 0.15, hedgeH: [0.7, 1.3], wallH: [0.3, 0.5] },
-  city: { line: [16, 3, 8, 8, 14, 10, 41], lawn: 0.7, beds: 0.55, shrubs: 0.6, tree: 0.04, lamp: 0.02, rocks: 0, pavers: 0.05, bags: 0.08, hedgeH: [0.7, 1.4], wallH: [0.3, 0.6] }
+  rosedale: { line: [28, 16, 2, 10, 3, 0, 41], lawn: 0.88, beds: 0.7, shrubs: 0.8, tree: 0.2, maple: 9, lamp: 0.1, rocks: 1, pavers: 0.55, bags: 0.38, flowers: 0.62, pots: 0.42, cheeks: 0.55, cars: 0.75, hedgeH: [1.2, 2.1], wallH: [0.6, 1.0] },
+  rosedaleGrand: { line: [30, 22, 2, 13, 1, 0, 32], lawn: 0.92, beds: 0.75, shrubs: 0.85, tree: 0.26, maple: 9, lamp: 0.16, rocks: 1.25, pavers: 0.7, bags: 0.42, flowers: 0.72, pots: 0.55, cheeks: 0.7, cars: 0.85, hedgeH: [1.4, 2.3], wallH: [0.7, 1.1] },
+  annex: { line: [12, 6, 14, 30, 8, 0, 30], cars: 0.12, lawn: 0.6, beds: 0.65, shrubs: 0.7, tree: 0.04, lamp: 0.03, pavers: 0.1, bags: 0.12, hedgeH: [0.8, 1.4], wallH: [0.4, 0.7] },
+  cabbagetown: { line: [10, 4, 16, 34, 8, 0, 28], cars: 0.1, lawn: 0.5, beds: 0.7, shrubs: 0.7, tree: 0.03, lamp: 0.02, pavers: 0.1, bags: 0.1, hedgeH: [0.7, 1.2], wallH: [0.35, 0.6] },
+  eastEnd: { line: [10, 2, 10, 4, 34, 18, 22], cars: 0.15, lawn: 0.65, beds: 0.55, shrubs: 0.6, tree: 0.03, lamp: 0.0, pavers: 0.05, bags: 0.1, hedgeH: [0.7, 1.3], wallH: [0.3, 0.55] },
+  beaches: { line: [22, 4, 2, 3, 38, 6, 25], cars: 0.2, lawn: 0.75, beds: 0.6, shrubs: 0.65, tree: 0.05, lamp: 0.02, pavers: 0.05, bags: 0.12, hedgeH: [0.8, 1.6], wallH: [0.3, 0.5] },
+  postwar: { line: [22, 2, 6, 4, 8, 12, 46], cars: 0.4, lawn: 0.92, beds: 0.5, shrubs: 0.6, tree: 0.05, lamp: 0.02, pavers: 0.05, bags: 0.15, hedgeH: [0.7, 1.3], wallH: [0.3, 0.5] },
+  city: { line: [16, 3, 8, 8, 14, 10, 41], cars: 0.15, lawn: 0.7, beds: 0.55, shrubs: 0.6, tree: 0.04, lamp: 0.02, rocks: 0, pavers: 0.05, bags: 0.08, hedgeH: [0.7, 1.4], wallH: [0.3, 0.6] }
 };
 const LINES = ['hedge', 'stone', 'brick', 'iron', 'picket', 'chain', null];
 
@@ -274,6 +274,57 @@ function shrubMass(W, F, u, v, rx, rv, h, yb, rgb, kind, rnd, rough = 0.1) {
   }
 }
 
+// a low perennial dome (jf-ykz): a flower bed's clump or a planter's plant, 5 sides and two bands (25 triangles). kind = KIND.mound (flowers of `rgb`, dry in autumn, gone in winter) or KIND.evergreen (a clipped
+// ball: boxwood or yew). aux.y is the height over the foot, so the material shades it
+function mound(W, F, u, v, rx, h, yb, rgb, kind, rnd) {
+  const n = 5, P = F.P, rings = [[1.0, 0.04], [0.95, 0.5], [0.5, 0.88]], sd = Math.round(u * 40) * 5 + Math.round(v * 40) * 3;
+  const pts = rings.map(([rad, ht], j) => Array.from({ length: n }, (_, i) => {
+    const a = (i / n) * Math.PI * 2 + hsh(sd, i, 3) * 0.6, rr = rad * (0.88 + hsh(sd, i, 4 + j) * 0.24);
+    return P(u + Math.cos(a) * rx * rr, v + Math.sin(a) * rx * rr, yb + h * ht);
+  }));
+  const apex = P(u, v, yb + h), nrm = (j, i) => { const a = (i / n) * Math.PI * 2; return wdir(F, [Math.cos(a) * (j < 2 ? 0.8 : 0.45), Math.sin(a) * (j < 2 ? 0.8 : 0.45), j < 2 ? 0.35 : 0.9]); };
+  for (let j = 0; j + 1 < rings.length; j++) {
+    for (let i = 0; i < n; i++) {
+      const i2 = (i + 1) % n, h0 = h * rings[j][1], h1 = h * rings[j + 1][1];
+      W.tri(pts[j][i], pts[j][i2], pts[j + 1][i2], rgb, kind, rnd, null, [[0, h0], [0, h0], [0, h1]], [nrm(j, i), nrm(j, i2), nrm(j + 1, i2)]);
+      W.tri(pts[j][i], pts[j + 1][i2], pts[j + 1][i], rgb, kind, rnd, null, [[0, h0], [0, h1], [0, h1]], [nrm(j, i), nrm(j + 1, i2), nrm(j + 1, i)]);
+    }
+  }
+  const last = rings.length - 1, upN = wdir(F, [0, 0, 1]);
+  for (let i = 0; i < n; i++) W.tri(pts[last][i], pts[last][(i + 1) % n], apex, rgb, kind, rnd, null, [[0, h * rings[last][1]], [0, h * rings[last][1]], [0, h]], [nrm(last, i), nrm(last, (i + 1) % n), upN]);
+}
+
+// a planter at (u, v): an 8-sided urn (r at the rim, h tall, narrowing to its foot) of stone, terracotta or black iron, holding a mound (a flower clump, or a clipped evergreen ball). 16 + 25 triangles
+function planter(W, F, u, v, o) {
+  const { r, h, yb, pot, plant, kind, rnd } = o, n = 8, P = F.P, foot = r * 0.62;
+  const ring = (rr, y) => Array.from({ length: n }, (_, i) => { const a = (i / n) * Math.PI * 2 + Math.PI / 8; return P(u + Math.cos(a) * rr, v + Math.sin(a) * rr, y); });
+  const lo = ring(foot, yb), hi = ring(r, yb + h);
+  for (let i = 0; i < n; i++) {
+    const i2 = (i + 1) % n, mid = ((i + 0.5) / n) * Math.PI * 2 + Math.PI / 8;
+    W.quad(lo[i], lo[i2], hi[i2], hi[i], shade(pot, 0.88 + 0.16 * hsh(i, 3, 5)), KIND.solid, rnd, wdir(F, [Math.cos(mid), Math.sin(mid), 0.2]), [0, 0], [0, 0], [0, h], [0, h]);
+  }
+  W.quad(hi[0], hi[2], hi[4], hi[6], shade(pot, 0.7), KIND.solid, rnd, up, [0, h], [0, h], [0, h], [0, h]); // (the soil's top: the plant stands in it)
+  mound(W, F, u, v, r * 1.05, kind === KIND.evergreen ? r * 1.7 : r * 1.25, yb + h - 0.03, plant, kind, rnd);
+}
+
+// the treads up to a door's slab: n steps of 0.18 m rising to `rise`, each 0.3 m deep and a little wider than the last, in front of the slab (u from c - w/2 to c + w/2, the slab's front edge at v = -depth);
+// with a cheek wall each side on a share of them
+function stoopSteps(W, F, e, y0, stone, cheeks) {
+  const n = Math.max(1, Math.round(e.rise / 0.18)), tread = 0.3, P = F.P;
+  for (let i = 1; i < n; i++) { // (the slab is the top riser: i = 1 is the one below it)
+    const top = e.rise - i * 0.18, v1 = -e.depth - (i - 1) * tread, w = e.w / 2 + 0.06 * i;
+    boxAlong(W, F, [e.c - w, v1 - tread / 2], [e.c + w, v1 - tread / 2], tread / 2, y0 - 0.05, y0 + top, stone, KIND.solid, 0.5, shade(stone, 1.1));
+  }
+  if (cheeks && n >= 2) {
+    const len = tread * (n - 1) + 0.1, w = e.w / 2 + 0.06 * n;
+    for (const sd of [-1, 1]) {
+      const uu = e.c + sd * (w + 0.1), a = [uu, -e.depth], b = [uu, -e.depth - len];
+      boxAlong(W, F, a, b, 0.1, y0 - 0.05, y0 + e.rise - 0.05, shade(stone, 0.95), KIND.solid, 0.5, shade(stone, 1.15));
+    }
+  }
+  void P;
+}
+
 // a small ornamental tree at (u, v) in the house's frame, h high: a Japanese maple (deep red), a crab apple, a magnolia (evergreen, glossy) or a dwarf conifer. A trunk and branches of thin
 // stems (the winter tree), a crown of leaf cards on them (bare in winter, in autumn colour on its way), a conifer's whorls of needle fans
 function smallTree(W, F, u, v, o) {
@@ -384,6 +435,7 @@ export function planYard(ctx) {
   const gap = ctx.gap || [(u0 + u1) / 2 - 0.7, (u0 + u1) / 2 + 0.7];
   const mid = F.xz((u0 + u1) / 2, 0);
   const stats = { site: { x: mid[0], z: mid[1], ox: F.out[0], oz: F.out[2], yd, style: ctx.style || 'city' }, hedges: 0, hedgeM: 0, lidarHedges: 0, lidarShrubs: 0, shrubs: 0, fence: null, beds: 0, lawn: 0, trees: 0, lamps: 0, rocks: 0, bags: 0, litter: 0 };
+  Object.defineProperty(stats.site, 's', { value: stats, enumerable: false }); // (for the captures: what this yard drew)
   const yb = y0; // (the lot line's things stand on the house's ground height, sunk SKIRT into it)
   const veg = ctx.veg || null;
   ctx.veg = null; // (the lidar's hedges and shrubs are in `hedges` and `shrubs` below: `push` keeps this ctx, so the rest of the lidar's list would stay with every house's yard)
@@ -419,7 +471,34 @@ export function planYard(ctx) {
   if (frontHedge >= 3.5) line = rl() < 0.3 ? 'iron' : null; // (a hedge stands there; now and then an iron fence behind it)
   else if (line === 'hedge' && seen > 0.6 && rl() < 0.6) line = null; // (an open yard with no hedge in the lidar is mostly an open yard)
   if (yd < 2.2) line = null;
+  // a wall or a fence only where it stands well back from the kerb (jf-ykz): John's snow photograph of Chestnut Park shows open lawn from the kerb to the houses where the page stood an iron fence on a stone plinth
+  // 4 to 5 m behind it. The kerb is found by marching out from the lot line across the frontage (the same walk as the boulders'); a stone, brick, iron or picket line within 5.2 m of the kerb is open lawn
+  // instead, and a hedge line within 4 m of it. Where the kerb is not found the rule stays.
+  if (line && ctx.edgeAt && S.openNearKerb !== 0) {
+    let nearest = Infinity;
+    for (const uu of [uA + 0.5, (uA + uB) / 2, uB - 0.5]) {
+      if (ctx.edgeAt(uu, -yd) <= 0.2) { nearest = 0; break; }
+      for (let vv = -yd - 0.25; vv > -yd - 9; vv -= 0.25) if (ctx.edgeAt(uu, vv) <= 0.2) { nearest = Math.min(nearest, -yd - vv); break; }
+    }
+    if (nearest < (line === 'hedge' ? 4 : 5.2)) { line = null; stats.openedNearKerb = 1; }
+  }
   const gr = { h: rl(), tone: rl(), plinth: rl(), side: rl(), sideLen: rl(), gate: rl() };
+
+  // cars standing in the drive (jf-ykz; js/driveway-cars.js draws them, instanced, from these): on the paved drive only, in from the lot line, nose in or out, one, now and then two nose to tail.
+  // Never in the lawn and never short of the house's front wall. The world position of each car's centre and the direction its nose points (the drive's own axis)
+  const rc = R('cars');
+  stats.cars = [];
+  if (drive && (S.cars || 0) > 0 && rc() < S.cars) {
+    const L = 5.0, vStreet = -yd + 0.9, vEnd = drive.to > 0 ? drive.to - 0.3 : drive.to - 0.6, nose = rc() < 0.65 ? 1 : -1, uc = (drive.u0 + drive.u1) / 2, avail = vEnd - vStreet;
+    const two = rc() < 0.25 && avail >= 2 * L + 1.0;
+    if (avail >= L + 0.2) {
+      const p0 = F.xz(uc, 0), p1 = F.xz(uc, 1), hx = p1[0] - p0[0], hz = p1[1] - p0[1], hl = Math.hypot(hx, hz) || 1;
+      for (let i = 0; i < (two ? 2 : 1); i++) {
+        const v = vStreet + L / 2 + i * (L + 0.8) + (two ? 0 : rc() * Math.min(1.5, avail - L - 0.2)), p = F.xz(uc + (rc() - 0.5) * 0.3, v);
+        stats.cars.push({ x: p[0], z: p[1], hx: (nose * hx) / hl, hz: (nose * hz) / hl, y: y0 + 0.05 });
+      }
+    }
+  }
 
   const colours = () => {
     const green = lin(weighted([[0x2e4a2b, 4], [0x37552d, 3], [0x2a4528, 3], [0x3d5c30, 2]], gr.tone));
@@ -445,6 +524,30 @@ export function planYard(ctx) {
         const sw = 0.9, stone = lin(0xa9a59b), d = ctx.steps.depth;
         boxAlong(W, F, [ctx.steps.c - sw, -d - 0.32], [ctx.steps.c + sw, -d - 0.32], 0.16, y0 - 0.05, y0 + 0.15, stone, KIND.solid, 0.5, shade(stone, 1.12));
         boxAlong(W, F, [ctx.steps.c - sw * 0.85, -d - 0.02], [ctx.steps.c + sw * 0.85, -d - 0.02], 0.16, y0 - 0.05, y0 + 0.3, stone, KIND.solid, 0.5, shade(stone, 1.12));
+      }
+
+      // ---- the treads up to each door's slab (a Rosedale ground floor is raised: three risers), cheek walls on a share, and a pair of planters on the slab (or at the foot of a porch's steps)
+      const rp = R('porch');
+      const stoneS = lin(0xa9a59b);
+      const flowerPal = [0xd9608c, 0xc0302f, 0x7a4fb0, 0xeee8dc, 0xe8c13a, 0xe07a2f, 0x8fa8e0, 0xf0a0b8];
+      const palette = [lin(weighted(flowerPal.map((h, i) => [h, i === 3 ? 2 : 3]), rp())), lin(weighted(flowerPal.map((h) => [h, 1]), rp()))];
+      const potCol = lin(weighted([[0xa4583b, 4], [0x9a968c, 3], [0x26272a, 2], [0x3a5f7d, 1]], rp()));
+      const potsOn = rp() < (S.pots ?? 0.15), cheeksOn = rp() < (S.cheeks ?? 0.2);
+      const potPlant = (kind0) => kind0 === 'ball' ? { kind: KIND.evergreen, rgb: lin(weighted([[0x24402a, 3], [0x2f5030, 3], [0x38582f, 2]], rp())) } : { kind: KIND.mound, rgb: palette[rp() < 0.7 ? 0 : 1] };
+      for (const e of ctx.entries || []) {
+        if (yd < e.depth + 2.5) continue;
+        stoopSteps(W, F, e, y0, stoneS, cheeksOn);
+        if (potsOn && e.w >= 1.3) {
+          const kind0 = rp() < 0.45 ? 'ball' : 'flower', pp = potPlant(kind0);
+          for (const sd of [-1, 1]) planter(W, F, e.c + sd * (e.w / 2 - 0.22), -e.depth + 0.26, { r: 0.24, h: 0.42, yb: y0 + e.rise, pot: potCol, plant: pp.rgb, kind: pp.kind, rnd: rp() });
+          stats.pots = (stats.pots || 0) + 2;
+        }
+        stats.steps = (stats.steps || 0) + 1;
+      }
+      if (ctx.steps && potsOn && yd > ctx.steps.depth + 3) {
+        const pp = potPlant(rp() < 0.5 ? 'ball' : 'flower');
+        for (const sd of [-1, 1]) planter(W, F, ctx.steps.c + sd * 1.25, -ctx.steps.depth - 0.55, { r: 0.25, h: 0.45, yb: y0, pot: potCol, plant: pp.rgb, kind: pp.kind, rnd: rp() });
+        stats.pots = (stats.pots || 0) + 2;
       }
 
       // ---- the lawn: between the walk and the drive, from the beds to the lot line
@@ -491,6 +594,22 @@ export function planYard(ctx) {
           if (drive && b > drive.u0 - 0.2 && a < drive.u1 + 0.2) continue;
           if (a < uA + 0.3 || b > uB - 0.3) continue;
           softRect(W, F, a, -wl, b, -0.15 - bedD + 0.15, y0 + 0.04, KIND.bed, rb(), mulchTone); stats.beds++;
+        }
+      }
+      // flower beds (jf-ykz): clumps of perennials in the front wall's bed and along the walk's beds, the bed's own colours; the material has them in flower in summer, dry in autumn, gone in winter
+      const rfl = R('flowers');
+      if (bedOn && rfl() < (S.flowers ?? 0.3)) {
+        const hMax = 0.38 + rfl() * 0.3, flowerAt = (u, v, big) => {
+          if (foundation.some((f) => Math.hypot(f.u - u, f.v - v) < f.r + 0.15)) return;
+          mound(W, F, u, v, (big ? 0.34 : 0.26) + rfl() * 0.1, hMax * (0.8 + rfl() * 0.4), y0 + 0.03, palette[rfl() < 0.65 ? 0 : 1], KIND.mound, rfl());
+          stats.flowers = (stats.flowers || 0) + 1;
+        };
+        for (const [a, b] of spans) for (let u = a + 0.4; u < b - 0.3; u += 0.75 + rfl() * 0.2) flowerAt(u + (rfl() - 0.5) * 0.15, -0.4 - bedD * (0.35 + rfl() * 0.3), true);
+        if (yd >= 4) for (const side of [-1, 1]) {
+          const uu = side < 0 ? gap[0] - 0.4 : gap[1] + 0.4;
+          if (drive && uu > drive.u0 - 0.5 && uu < drive.u1 + 0.5) continue;
+          if (uu < uA + 0.3 || uu > uB - 0.3) continue;
+          for (let v = -1.1 - bedD; v > -Math.min(yd - 1.2, 3.6); v -= 0.8 + rfl() * 0.2) flowerAt(uu + (rfl() - 0.5) * 0.12, v, false);
         }
       }
       const shrubKinds = [[KIND.evergreen, 5], [KIND.deciduous, 4]];
