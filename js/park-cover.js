@@ -853,11 +853,13 @@ function shrubMaterial(near) {
 }
 
 /** The shrubs' sites: { x, y, z, h, w, tile, yaw } */
-function shrubSites() {
+function* shrubSitesSteps() {
   const m = buildMaps();
   const out = [];
   const DV = C.DON_VALLEY;
-  for (let j = 0; j < H4; j++) for (let i = 0; i < W4; i++) {
+  for (let j = 0; j < H4; j++) {
+    if ((j & 7) === 0) yield 'shrub sites'; // (a unit of work: the streaming scheduler keeps a frame's budget between them, js/streaming.js)
+    for (let i = 0; i < W4; i++) {
     const q = j * W4 + i;
     if (m.kind[q] < 2 && !m.shore[q]) continue;
     const tall = m.hab[q * 4] / 255, herb = m.hab[q * 4 + 1] / 255, layer = m.shrub[q], ravine = m.hab[q * 4 + 3] > 0;
@@ -894,13 +896,20 @@ function shrubSites() {
       }
       out.push({ x, y, z, h: ht, w: wd, tile, yaw: r2 * 6.283, tint: r3 });
     }
+    }
   }
   return out;
 }
+// (run to the end: the willows' and the other layers' callers want the list at once)
+function shrubSites() {
+  const g = shrubSitesSteps();
+  for (;;) { const r = g.next(); if (r.done) return r.value; }
+}
 
-function buildShrubs(group) {
+function* buildShrubsSteps(group) {
   const { THREE } = C;
-  const sites = shrubSites();
+  const sites = yield* shrubSitesSteps();
+  yield 'shrub meshes';
   stats.shrubs = sites.length;
   const levels = [{ geo: shrubGeometry(true), mat: shrubMaterial(true), name: 'ParkCoverShrubs_near', shadow: true },
     { geo: shrubGeometry(false), mat: shrubMaterial(false), name: 'ParkCoverShrubs_far', shadow: false }];
@@ -961,6 +970,10 @@ function buildShrubs(group) {
     stats.shrubsDrawn = counts.slice();
   }
   return { update, meshes, sites };
+}
+function buildShrubs(group) {
+  const g = buildShrubsSteps(group);
+  for (;;) { const r = g.next(); if (r.done) return r.value; }
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -1115,15 +1128,21 @@ function groundInto(out, wp, fx) {
 C.parkCoverGroundInto = groundInto;
 
 // ---------------------------------------------------------------------------------------------------------------------
-function buildParkCover(scene) {
+// The layers as units of work (the streaming scheduler runs them a few milliseconds a frame: js/streaming.js, step 1 of
+// docs/streaming-plan.md); buildParkCover below runs them to the end, as the page always did
+function* buildParkCoverSteps(scene) {
   const { THREE } = C;
   const t0 = performance.now();
   buildMaps();
+  yield 'maps';
   const group = new THREE.Group();
   group.name = 'ParkCover';
   const rings = GRASS ? buildGrass(group) : [];
-  const shrubs = SHRUBS ? buildShrubs(group) : null;
+  yield 'grass';
+  const shrubs = SHRUBS ? yield* buildShrubsSteps(group) : null;
+  yield 'shrubs';
   if (SHRUBS && SHORE_ON) buildWillows(group);
+  yield 'willows';
   scene.add(group);
   stats.ms.build = Math.round(performance.now() - t0);
   const fwd = new THREE.Vector3();
@@ -1155,10 +1174,14 @@ function buildParkCover(scene) {
   console.info(`[parkCover] High Park: ${stats.instances} grass cells in ${rings.length} rings, ${stats.shrubs} shrubs, ${stats.willows || 0} willows on Grenadier Pond, maps ${stats.ms.maps} ms, build ${stats.ms.build} ms (${TIER})`);
   return { group, update, stats };
 }
+function buildParkCover(scene) {
+  const g = buildParkCoverSteps(scene);
+  for (;;) { const r = g.next(); if (r.done) return r.value; }
+}
 
 // The rounded shrub builders are shared with other ground-cover layers (e.g. js/waterfront-island-garden-cover.js) so a
 // bounded trial can reuse the SAME 14-card rounded crown, atlas texture and shaded foliage material rather than inventing
 // another. They are pure: the caller supplies geometry/material and owns instancing. Exporting them changes no existing
 // behaviour (buildParkCover still uses them internally).
-Object.assign(C, { buildParkCover, parkCover: { clearanceAt, habitatAt, shrubSites, willowSites, ROLLOUT, stats, paintAtlas, shrubGeometry, shrubMaterial, updateShrubViewer } });
+Object.assign(C, { buildParkCover, buildParkCoverSteps, parkCover: { clearanceAt, habitatAt, shrubSites, willowSites, ROLLOUT, stats, paintAtlas, shrubGeometry, shrubMaterial, updateShrubViewer } });
 })();

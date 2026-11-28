@@ -1,0 +1,54 @@
+[
+ {
+  "name": "t00-hud",
+  "mode": "person",
+  "wait": 2000,
+  "js": "(() => { const b = document.getElementById(\"btn-toggle-hud\"); if (b && !document.body.classList.contains(\"film\")) { b.click(); document.body.classList.add(\"film\"); } })()"
+ },
+ {
+  "name": "t01-arrive-high-park",
+  "mode": "person",
+  "wait": 6000,
+  "js": "(async () => { const a = window.__CITY_APP, s = a.streaming; a.teleportTo(-6240, -2350, 0); if (!s) return 'whole-frame start'; const t0 = performance.now(); while (performance.now() - t0 < 60000) { await new Promise((r) => setTimeout(r, 250)); if (!s.sites.has('high-park') || s.siteState('high-park') === 'resident') break; } await s.settled(); return s.stats().sites; })()"
+ },
+ {
+  "name": "park-aerial",
+  "js": "(() => { const b = document.getElementById(\"btn-toggle-hud\"); if (b && !document.body.classList.contains(\"film\")) { b.click(); document.body.classList.add(\"film\"); } })();(() => { const a = window.__CITY_APP; a.cameraSystem.cinema = () => ({ pos: [-6150,520,-700], look: [-6550,0,-1900], fov: 55 }); })()",
+  "wait": 4500
+ },
+ {
+  "name": "park-aerial-low",
+  "js": "(() => { const b = document.getElementById(\"btn-toggle-hud\"); if (b && !document.body.classList.contains(\"film\")) { b.click(); document.body.classList.add(\"film\"); } })();(() => { const a = window.__CITY_APP; a.cameraSystem.cinema = () => ({ pos: [-6230,190,-1000], look: [-6520,0,-1950], fov: 55 }); })()",
+  "wait": 4500
+ },
+ {
+  "name": "lodge-ground",
+  "js": "(() => { const b = document.getElementById(\"btn-toggle-hud\"); if (b && !document.body.classList.contains(\"film\")) { b.click(); document.body.classList.add(\"film\"); } })();(() => { const C = window.CITY, a = window.__CITY_APP, g = (x, z) => C.DON_VALLEY.heightAt(x, z) + (C.blockAt(x, z) ? 0.22 : 0); const P = [-6274, g(-6274, -1278.8) + 1.7, -1278.8], L = [-6296, g(-6296, -1308.8) + 5, -1308.8]; a.cameraSystem.cinema = () => ({ pos: P, look: L, fov: 62 }); return { pos: P, look: L }; })()",
+  "wait": 4500
+ },
+ {
+  "name": "lodge-front",
+  "js": "(() => { const b = document.getElementById(\"btn-toggle-hud\"); if (b && !document.body.classList.contains(\"film\")) { b.click(); document.body.classList.add(\"film\"); } })();(() => { const C = window.CITY, a = window.__CITY_APP, g = (x, z) => C.DON_VALLEY.heightAt(x, z) + (C.blockAt(x, z) ? 0.22 : 0); const P = [-6308, g(-6308, -1286.8) + 1.7, -1286.8], L = [-6294, g(-6294, -1304.8) + 4, -1304.8]; a.cameraSystem.cinema = () => ({ pos: P, look: L, fov: 62 }); return { pos: P, look: L }; })()",
+  "wait": 4500
+ },
+ {
+  "name": "zoo-ground",
+  "js": "(() => { const b = document.getElementById(\"btn-toggle-hud\"); if (b && !document.body.classList.contains(\"film\")) { b.click(); document.body.classList.add(\"film\"); } })();(() => { const C = window.CITY, a = window.__CITY_APP, g = (x, z) => C.DON_VALLEY.heightAt(x, z) + (C.blockAt(x, z) ? 0.22 : 0); const P = [-6477.1, g(-6477.1, -1845.7) + 1.7, -1845.7], L = [-6491.1, g(-6491.1, -1855.7) + 1, -1855.7]; a.cameraSystem.cinema = () => ({ pos: P, look: L, fov: 62 }); return { pos: P, look: L }; })()",
+  "wait": 4500
+ },
+ {
+  "name": "trail-ground",
+  "js": "(() => { const b = document.getElementById(\"btn-toggle-hud\"); if (b && !document.body.classList.contains(\"film\")) { b.click(); document.body.classList.add(\"film\"); } })();(() => { const C = window.CITY, a = window.__CITY_APP, g = (x, z) => C.DON_VALLEY.heightAt(x, z) + (C.blockAt(x, z) ? 0.22 : 0); const P = [-6828.9, g(-6828.9, -2334.2) + 1.7, -2334.2], L = [-6833.6, g(-6833.6, -2308.3) + 1.2, -2308.3]; a.cameraSystem.cinema = () => ({ pos: P, look: L, fov: 66 }); return { pos: P, look: L }; })()",
+  "wait": 4500
+ },
+ {
+  "name": "west-road-ground",
+  "js": "(() => { const b = document.getElementById(\"btn-toggle-hud\"); if (b && !document.body.classList.contains(\"film\")) { b.click(); document.body.classList.add(\"film\"); } })();(() => { const C = window.CITY, a = window.__CITY_APP, g = (x, z) => C.DON_VALLEY.heightAt(x, z) + (C.blockAt(x, z) ? 0.22 : 0); const P = [-6612, g(-6612, -2511.6) + 1.7, -2511.6], L = [-6630.7, g(-6630.7, -2454.6) + 1.2, -2454.6]; a.cameraSystem.cinema = () => ({ pos: P, look: L, fov: 62 }); return { pos: P, look: L }; })()",
+  "wait": 4500
+ },
+ {
+  "name": "outside-bloor",
+  "js": "(() => { const b = document.getElementById(\"btn-toggle-hud\"); if (b && !document.body.classList.contains(\"film\")) { b.click(); document.body.classList.add(\"film\"); } })();(() => { const a = window.__CITY_APP; a.cameraSystem.cinema = () => ({ pos: [-6600,6,-3010], look: [-6300,2,-3060], fov: 60 }); })()",
+  "wait": 4500
+ }
+]

@@ -104,7 +104,7 @@ test('preset and map teleports share arrival resets', () => {
       addEventListener: (_event, handler) => handlers.set(key, handler)
     })),
     closePopovers: () => calls.push(['closePopovers']),
-    parkDetailGate: () => null, // (the park is built: js/park-detail.js; its own tests hold a jump for it)
+    siteGate: () => null, // (no site is waiting: js/streaming.js; its own tests hold a jump for one)
     toast: () => {}
   };
   vm.runInNewContext(`${slice('  function teleportTo(', '  let mapOverlay')}

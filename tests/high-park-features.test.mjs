@@ -142,3 +142,16 @@ test('the park roads closed to cars: always West Road and Colborne Lodge Drive\'
   assert.equal(R.highParkTorontoWeekend(), false);
   assert.equal(city(['high-park-features-data', 'high-park-features'], '?parkroads=weekend').highParkTorontoWeekend(), true);
 });
+
+test('the features build as units of work for the streaming scheduler, and the same park comes out (js/streaming.js, step 1)', () => {
+  const steps = C.buildHighParkFeaturesSteps(new THREE.Scene());
+  const units = [];
+  let r = steps.next();
+  while (!r.done) { units.push(r.value); r = steps.next(); }
+  assert.ok(units.length >= 6, `${units.length} units: ${units.join(', ')}`);
+  assert.ok(units.every((u) => typeof u === 'string'));
+  const again = r.value;
+  for (const k of ['paths', 'areas', 'barriers', 'posts', 'fountains', 'animals', 'lodge']) assert.deepEqual(again.stats[k], built.stats[k], k);
+  assert.equal(again.colliders.length, built.colliders.length);
+  assert.equal(again.group.name, 'HighParkFeatures');
+});

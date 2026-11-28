@@ -85,6 +85,9 @@ async function initApp() {
   const parkDetailAtStart = !parkDetail || !parkDetail.scripts().length || parkDetail.startsInRegion();
   const parkDetailFetch = parkDetail && parkDetailAtStart ? parkDetail.load() : null; // (fetched while the renderer starts)
   if (!parkDetailAtStart) window.CITY.claimParkBaseEdits?.(); // (what the base city leaves out for them, from its first build)
+  // The streaming scheduler (js/streaming.js): sites that build when the player comes near, a few milliseconds a frame
+  window.CITY.streaming = window.CITY.streamingLib.createScheduler({ budgetMs: window.CITY.streamingLib.budgetFor(QUALITY.tier) });
+  if (new URLSearchParams(location.search).get('stream') === 'all') window.CITY.streaming.siteMode = 'all'; // (every site asked for at once: the old page's build, for comparisons)
   const container = document.getElementById('canvas-container');
   const loadingOverlay = document.getElementById('loading-overlay');
   const loadingStatus = document.getElementById('loading-status');
@@ -154,6 +157,74 @@ async function initApp() {
   const scene = new THREE.Scene();
   const lightingSystem = new LightingSystem(scene, renderer);
   markInit('lighting');
+
+  // --- Sites: places that build when the player comes near (js/streaming.js, docs/streaming-plan.md step 1) ---
+  // A site is a fixed place with a bound, its scripts, a builder written as a generator and a mount. The scheduler runs the
+  // builder a few milliseconds a frame (4 on a desktop, 3 on the medium tier, 2 on a phone), and the mount puts the built
+  // pieces into the world on one frame that builds nothing: joined to the culling, warmed a few meshes a frame, then shown.
+  // Biidaasige Park and the Port Lands were the first (st-nz3v, docs/park-detail-loading.md); their start-up path is unchanged
+  // (parkDetailAtStart). ?stream=all asks for every site at once, as the old page built them.
+  const streaming = window.CITY.streaming;
+  const { STREAM_FRAME } = window.CITY.streamingLib;
+  // Joins a stage's meshes to the culling and the shadow stand-ins (held visible while they warm), draws each at nothing a few a
+  // frame so its pipelines and node state build while nobody can see them, then restores the counts on a frame of its own
+  // (`cull: false`, `freeze: false`: a stage the page never put in the culling's roots or froze, High Park's, is left as it was)
+  function* mountStageSteps(stage, mark = () => {}, { cull: joinCulling = true, freeze = true } = {}) {
+    const roots = stage.children.slice();
+    stage.updateMatrixWorld(true);
+    const cull = joinCulling ? setupSceneCulling(scene, roots, lightingSystem.sunLight.shadow, { append: true, hold: true }) : null;
+    if (freeze) for (const root of roots) {
+      root.updateMatrixWorld(true);
+      root.updateMatrixWorld = () => {}; // (as the city's: the static groups never move)
+      root.traverse((o) => { if (o.isLight) staticLights.push(o); });
+    }
+    window.CITY.gateEmptyInstances(stage);
+    stage.traverse((o) => {
+      if (renderer.backend.isWebGPUBackend && o.isInstancedMesh) o.instanceMatrix = new THREE.StorageInstancedBufferAttribute(o.instanceMatrix.array, 16);
+      if (!QUALITY.ssr) for (const m of Array.isArray(o.material) ? o.material : o.material ? [o.material] : []) m.mrtNode = null;
+    });
+    mark('culling');
+    yield 'culling';
+    const warm = [], ranges = new Map();
+    stage.traverse((o) => {
+      if (!(o.isMesh || o.isLine || o.isPoints) || !o.visible) return;
+      warm.push({ o, fc: o.frustumCulled, count: o.isInstancedMesh ? o.count : -1 });
+      if (o.isInstancedMesh) o.count = 0;
+      else if (o.geometry && !ranges.has(o.geometry)) { ranges.set(o.geometry, { ...o.geometry.drawRange }); o.geometry.setDrawRange(0, 0); }
+      o.visible = false;
+      o.frustumCulled = false;
+    });
+    stage.visible = true;
+    const PER_FRAME = 3;
+    for (let k = 0; k < warm.length; k += PER_FRAME) {
+      for (let j = k; j < Math.min(warm.length, k + PER_FRAME); j++) warm[j].o.visible = true;
+      yield STREAM_FRAME;
+    }
+    for (let i = 0; i < 3; i++) yield STREAM_FRAME; // (let the last pipelines finish)
+    mark(`warm ${warm.length}`);
+    // the swap: nothing new to build this frame, only counts and visibility
+    yield STREAM_FRAME;
+    for (const w of warm) { if (w.count >= 0) w.o.count = w.count; w.o.frustumCulled = w.fc; }
+    for (const [geometry, range] of ranges) geometry.setDrawRange(range.start, range.count);
+    if (cull) window.CITY.releaseCullingHold(cull);
+    return { warm: warm.length };
+  }
+  // A generator's units one a frame (the ground's materials: each one's shader builds on its next draw)
+  function* onePerFrame(steps) {
+    for (;;) {
+      const r = steps.next();
+      if (r.done) return r.value;
+      yield STREAM_FRAME;
+    }
+  }
+  const siteStage = (name) => {
+    const stage = new THREE.Group();
+    stage.name = name;
+    stage.visible = false; // (nothing of it is drawn until it is built and joined to the culling)
+    scene.add(stage);
+    return stage;
+  };
+
 
   if (loadingStatus) {
     loadingStatus.textContent = 'Building Toronto: Streets, Landmarks, the CN Tower & the Waterfront...';
@@ -327,8 +398,13 @@ async function initApp() {
   if (holiday) pushAll(allColliders, holiday.colliders);
   // High Park's paths, gardens, paddocks, fences and Colborne Lodge on its terrain (high-park-features.js); before the
   // park's trees (street-details.js keeps them off the paths and buildings)
-  const highParkFeatures = window.CITY.buildHighParkFeatures?.(scene);
-  if (highParkFeatures) pushAll(allColliders, highParkFeatures.colliders);
+  // (a site: built when the player comes near, js/streaming.js; with ?stream=all, or where the zoo or park cover is asked for by their own flags, here as before)
+  let highParkFeatures = null;
+  const highParkSite = window.CITY.streaming.siteMode !== 'all' && window.CITY.buildHighParkFeaturesSteps && window.CITY.HIGH_PARK_COVER_DATA?.box;
+  if (!highParkSite) {
+    highParkFeatures = window.CITY.buildHighParkFeatures?.(scene);
+    if (highParkFeatures) pushAll(allColliders, highParkFeatures.colliders);
+  }
 
   const streetDetails = buildStreetDetails(scene);
   // These positions are procedural park/yard trees; the City street-tree
@@ -533,7 +609,7 @@ async function initApp() {
   if (waterEdges) markInit('waterEdges');
   // High Park's ground cover and understory (park-cover.js): the savanna's tall grass and forbs, the woods' ground
   // plants and the shrub layer, round the viewer
-  const parkCover = (window.CITY.buildParkCover && window.CITY.buildParkCover(scene)) || null;
+  let parkCover = highParkSite ? null : (window.CITY.buildParkCover && window.CITY.buildParkCover(scene)) || null;
   if (parkCover) markInit('parkCover');
   // Source-reviewed representative garden cover; ?islandGardens=0 disables the bounded layer.
   const islandGardenCover = new URLSearchParams(location.search).get('islandGardens') !== '0'
@@ -1291,153 +1367,122 @@ async function initApp() {
   // culling and warmed a few meshes a frame (drawn at nothing, so their pipelines build while the player cannot see them), and
   // then, on one frame that builds nothing, shown: the trees the park replaces leave the tree field, the ground the park draws is
   // masked, its colliders and lamps join. A teleport, link or ride into them before that waits for it (parkDetailGate).
+  let streamingReadyAt = 0; // (set when the loading screen goes: sites are asked for by distance from then)
+  const streamLast = { x: 0, z: 0 }, streamFocusV = { x: 0, z: 0 };
   let parkDetailState = parkDetailAtStart ? 'built' : 'pending'; // pending | building | built | failed
   if (parkDetailAtStart && parkDetail) parkDetail.state = 'built';
-  let resolveParkBuilt = null;
-  const parkDetailBuilt = parkDetailState === 'built' ? Promise.resolve(true) : new Promise((resolve) => { resolveParkBuilt = resolve; });
-  const parkNextFrame = () => new Promise((resolve) => requestAnimationFrame(() => resolve()));
-  // Runs a generator a few milliseconds a frame; its return value
-  async function parkSliced(steps, ms = 4) {
-    const slow = (window.CITY.parkDetail.slow = window.CITY.parkDetail.slow || []); // (a step over 40 ms, by the piece it was before: for the captures)
-    let label = 'start';
-    for (;;) {
-      const t0 = performance.now();
-      do {
-        const s0 = performance.now(), r = steps.next();
-        if (performance.now() - s0 > 40) slow.push(`${label} ${Math.round(performance.now() - s0)}ms`);
-        if (r.done) return r.value;
-        label = r.value || label;
-      } while (performance.now() - t0 < ms);
-      await parkNextFrame();
-    }
-  }
-  async function assembleParkDetail() {
-    if (parkDetailState !== 'pending') return parkDetailBuilt;
-    parkDetailState = 'building';
-    const C = window.CITY, PD = C.parkDetail, t0 = performance.now();
-    PD.startedAt = t0; // (performance.now() when the build began: the captures line it up with their frame times)
-    const marks = [];
-    const mark = (label) => marks.push(`${label} ${Math.round(performance.now() - t0)}ms`);
-    try {
-      await PD.load();
-      mark('scripts');
-      await parkNextFrame();
-      const stage = new THREE.Group();
-      stage.name = 'ParkDetail';
-      stage.visible = false; // (nothing of it is drawn until it is built and joined to the culling)
-      scene.add(stage);
-      const park = C.createBiidaasigeParkSteps ? await parkSliced(C.createBiidaasigeParkSteps(THREE, null)) : null;
-      if (park) stage.add(park.group);
-      mark('park');
-      await parkNextFrame();
-      const portLandsNew = C.createPortLandsSteps ? await parkSliced(C.createPortLandsSteps(THREE, null, { parkRing: park?.parkRing })) : null;
-      if (portLandsNew) stage.add(portLandsNew.group);
-      mark('portLands');
-      await parkNextFrame();
-      const amenities = buildParkAmenities(stage, park);
-      mark('amenities');
-      await parkNextFrame();
-      const lamps = [];
-      const lighting = buildParkLighting(stage, park, (sites) => { for (const s of sites) lamps.push(s); });
-      mark('lighting');
-      await parkNextFrame();
-      // the culling's chunks and shadow stand-ins for the new meshes, held visible while they warm
-      const roots = stage.children.slice();
-      stage.updateMatrixWorld(true);
-      const cull = setupSceneCulling(scene, roots, lightingSystem.sunLight.shadow, { append: true, hold: true });
-      for (const root of roots) {
-        root.updateMatrixWorld(true);
-        root.updateMatrixWorld = () => {}; // (as the city's: the static groups never move)
-        root.traverse((o) => { if (o.isLight) staticLights.push(o); });
-      }
-      window.CITY.gateEmptyInstances(stage);
-      stage.traverse((o) => {
-        if (renderer.backend.isWebGPUBackend && o.isInstancedMesh) o.instanceMatrix = new THREE.StorageInstancedBufferAttribute(o.instanceMatrix.array, 16);
-        if (!QUALITY.ssr) for (const m of Array.isArray(o.material) ? o.material : o.material ? [o.material] : []) m.mrtNode = null;
-      });
-      mark('culling');
-      // warm: every mesh drawn at nothing, a few a frame, so its pipelines and node state build now
-      const warm = [], ranges = new Map();
-      stage.traverse((o) => {
-        if (!(o.isMesh || o.isLine || o.isPoints) || !o.visible) return;
-        warm.push({ o, fc: o.frustumCulled, count: o.isInstancedMesh ? o.count : -1 });
-        if (o.isInstancedMesh) o.count = 0;
-        else if (o.geometry && !ranges.has(o.geometry)) { ranges.set(o.geometry, { ...o.geometry.drawRange }); o.geometry.setDrawRange(0, 0); }
-        o.visible = false;
-        o.frustumCulled = false;
-      });
-      stage.visible = true;
-      const PER_FRAME = 3;
-      for (let k = 0; k < warm.length; k += PER_FRAME) {
-        for (let j = k; j < Math.min(warm.length, k + PER_FRAME); j++) warm[j].o.visible = true;
-        await parkNextFrame();
-      }
-      for (let i = 0; i < 3; i++) await parkNextFrame(); // (let the last pipelines finish)
-      mark(`warm ${warm.length}`);
-      // the swap: nothing new to build this frame, only counts, visibility and the base city's edits
-      await parkNextFrame();
-      for (const w of warm) { if (w.count >= 0) w.o.count = w.count; w.o.frustumCulled = w.fc; }
-      for (const [geometry, range] of ranges) geometry.setDrawRange(range.start, range.count);
-      window.CITY.releaseCullingHold(cull);
-      const lateColliders = [...(park?.colliders || []), ...(portLandsNew?.colliders || []), ...(amenities?.colliders || []), ...(lighting?.colliders || [])];
-      if (lateColliders.length) window.CITY.WorldCollision.swap([], lateColliders); // (the controllers add them to their cells)
-      mark('restored');
-      if (park) {
-        if (ezTrees) {
+  if (!parkDetailAtStart) {
+    const PD = window.CITY.parkDetail;
+    streaming.registerSite({
+      id: 'biidaasige', label: 'Biidaasige Park and the Port Lands', box: PD.REGION, radius: PD.NEAR_M, level: window.CITY.streamingLib.LEVELS.N,
+      load: () => PD.load(),
+      * steps({ job }) {
+        const C = window.CITY, t0 = performance.now();
+        parkDetailState = 'building';
+        PD.startedAt = t0; // (performance.now() when the build began: the captures line it up with their frame times)
+        const marks = [];
+        const mark = (label) => marks.push(`${label} ${Math.round(performance.now() - t0)}ms`);
+        mark('scripts');
+        yield STREAM_FRAME;
+        const stage = siteStage('ParkDetail');
+        const park = C.createBiidaasigeParkSteps ? yield* C.createBiidaasigeParkSteps(THREE, null) : null;
+        if (park) stage.add(park.group);
+        mark('park');
+        yield STREAM_FRAME;
+        const portLandsNew = C.createPortLandsSteps ? yield* C.createPortLandsSteps(THREE, null, { parkRing: park?.parkRing }) : null;
+        if (portLandsNew) stage.add(portLandsNew.group);
+        mark('portLands');
+        yield STREAM_FRAME;
+        const amenities = buildParkAmenities(stage, park);
+        mark('amenities');
+        yield STREAM_FRAME;
+        const lamps = [];
+        const lighting = buildParkLighting(stage, park, (sites) => { for (const s of sites) lamps.push(s); });
+        mark('lighting');
+        yield STREAM_FRAME;
+        yield* mountStageSteps(stage, mark);
+        const lateColliders = [...(park?.colliders || []), ...(portLandsNew?.colliders || []), ...(amenities?.colliders || []), ...(lighting?.colliders || [])];
+        if (lateColliders.length) window.CITY.WorldCollision.swap([], lateColliders); // (the controllers add them to their cells)
+        mark('restored');
+        if (park && ezTrees) {
           const clear = ezTrees.retire((x, z) => C.biidaasigeParkClearAt?.(x, z));
           if (C.biidaasigeParkStats) Object.assign(C.biidaasigeParkStats, { treesRetired: clear });
         }
+        mark('trees');
+        // the ground the park draws is cut out of the city's: one material a frame (each one's shader builds on its next draw)
+        if (park && C.maskBiidaasigeParkGroundSteps) {
+          yield STREAM_FRAME;
+          const masked = (yield* onePerFrame(C.maskBiidaasigeParkGroundSteps(scene, park.river, park.dogSurfaces, park.woodchipIsland, park.threeIsland))) || 0;
+          yield STREAM_FRAME;
+          C.maskBiidaasigePlayIslandPaths?.(park.paths?.group, [park.woodchipIsland, park.threeIsland]);
+          if (C.biidaasigeParkStats) C.biidaasigeParkStats.nativeGroundMaterialsMasked = masked;
+        }
+        mark('masked');
+        if (lamps.length) streetDetails.addLampSites(lamps);
+        if (portLandsNew) portLands = portLandsNew;
+        mark('shown');
+        parkDetailState = 'built';
+        PD.state = 'built';
+        PD.slow = job.slow || [];
+        console.info(`[park-detail] built after the city was ready: ${marks.join(', ')}; steps over 40 ms: ${PD.slow.join(', ') || 'none'}`);
+        PD.marks = marks;
+        return true;
+      },
+      onDone(ok) {
+        if (ok) return;
+        parkDetailState = 'failed';
+        console.warn('[park-detail] the park and the Port Lands could not be built; the base city stays as it is');
       }
-      mark('trees');
-      // the ground the park draws is cut out of the city's: one material a frame (each one's shader builds on its next draw)
-      if (park && C.maskBiidaasigeParkGroundSteps) {
-        await parkNextFrame();
-        const masked = await parkSliced(C.maskBiidaasigeParkGroundSteps(scene, park.river, park.dogSurfaces, park.woodchipIsland, park.threeIsland), 0) || 0;
-        await parkNextFrame();
-        C.maskBiidaasigePlayIslandPaths?.(park.paths?.group, [park.woodchipIsland, park.threeIsland]);
-        if (C.biidaasigeParkStats) C.biidaasigeParkStats.nativeGroundMaterialsMasked = masked;
-      }
-      mark('masked');
-      if (lamps.length) streetDetails.addLampSites(lamps);
-      if (portLandsNew) portLands = portLandsNew;
-      mark('shown');
-      parkDetailState = 'built';
-      window.CITY.parkDetail.state = 'built';
-      console.info(`[park-detail] built after the city was ready: ${marks.join(', ')}; steps over 40 ms: ${(window.CITY.parkDetail.slow || []).join(', ') || 'none'}`);
-      window.CITY.parkDetail.marks = marks;
-      resolveParkBuilt?.(true);
-    } catch (err) {
-      parkDetailState = 'failed';
-      console.warn('[park-detail] the park and the Port Lands could not be built; the base city stays as it is', err);
-      resolveParkBuilt?.(false);
-    }
-    return parkDetailBuilt;
+    });
   }
-  // When to start: after the first frames once the city is ready, sooner for a rider coming near (updateParkDetail, every frame)
-  let parkDetailReadyAt = 0;
-  function updateParkDetail(position) {
-    if (parkDetailState !== 'pending' || !parkDetailReadyAt) return;
-    const PD = window.CITY.parkDetail;
-    const near = PD.distanceTo(position.x, position.z) < PD.NEAR_M;
-    if (near || performance.now() - parkDetailReadyAt > 2500) assembleParkDetail();
+  // High Park (js/high-park-features.js, js/park-cover.js): its paths, beds, fences, fountains, Colborne Lodge, the zoo, then its grass
+  // rings, shrubs and willows. What the base city needs of it at its own build (where the paths and buildings are, so the trees keep
+  // off them: highParkFeatureAt; the ground's far meadow: parkCoverGroundInto and its maps) is data and stays at start-up
+  if (highParkSite) {
+    const HB = window.CITY.HIGH_PARK_COVER_DATA.box;
+    streaming.registerSite({
+      id: 'high-park', label: 'High Park', box: { x0: HB.x0, x1: HB.x1, z0: HB.z0, z1: HB.z1 }, radius: 1600, level: window.CITY.streamingLib.LEVELS.N,
+      * steps({ job }) {
+        const C = window.CITY, marks = [], t0 = performance.now();
+        const mark = (label) => marks.push(`${label} ${Math.round(performance.now() - t0)}ms`);
+        const stage = siteStage('HighParkSite');
+        const features = yield* C.buildHighParkFeaturesSteps(stage);
+        mark('features');
+        yield STREAM_FRAME;
+        const cover = C.buildParkCoverSteps ? yield* C.buildParkCoverSteps(stage) : null;
+        mark('cover');
+        yield STREAM_FRAME;
+        yield* mountStageSteps(stage, mark, { cull: false, freeze: false });
+        if (features?.colliders?.length) window.CITY.WorldCollision.swap([], features.colliders); // (the controllers add them to their cells)
+        highParkFeatures = features;
+        parkCover = cover;
+        mark('shown');
+        console.info(`[high-park] built after the city was ready: ${marks.join(', ')}; busy ${Math.round(job.busyMs)} ms in ${job.units} units; steps over 40 ms: ${(job.slow || []).join(', ') || 'none'}`);
+        return true;
+      },
+      onDone(ok) { if (!ok) console.warn('[high-park] the park\'s features and cover could not be built; the base city stays as it is'); }
+    });
   }
-  // A destination in the region while the park is not built waits for it (a teleport, a link, Sights, the map)
-  function parkDetailGate(x, z) {
-    if (parkDetailState === 'built' || parkDetailState === 'failed') return null;
-    const PD = window.CITY.parkDetail;
-    if (!PD || !PD.inBox(x, z, 400)) return null;
-    assembleParkDetail();
-    return parkDetailBuilt;
+  // A destination in a site that is not built waits for it (a teleport, a link, Sights, the map): the sites at or near the point are
+  // asked for first, and the frame budget goes up to the loading screen's while the jump waits (js/streaming.js; the plan's section 3.8)
+  function siteGate(x, z) {
+    const waits = [...streaming.sites.values()].filter((s) => s.state !== 'resident' && s.state !== 'failed' && window.CITY.streamingLib.inBox(s.box, x, z, 400));
+    if (!waits.length) return null;
+    streaming.setVeil(true);
+    const all = Promise.all(waits.map((s) => streaming.request(s.id, { pin: true }))).then((oks) => oks.every(Boolean));
+    all.finally(() => streaming.setVeil(false));
+    all.label = waits.map((s) => s.label).join(' and ');
+    return all;
   }
 
   // y: the surface arrived on, where it matters (the Don Valley pilot: a deck or the valley's floor under it;
   // city-config.js streetArrival), else the street level
   function teleportTo(x, z, heading = Math.PI, y = null) {
-    // (a place in Biidaasige Park or the Port Lands before they are built: the jump waits for them, a moment after the city is ready)
-    const holdFor = parkDetailGate(x, z);
+    // (a place in a site that is not built yet, Biidaasige Park, the Port Lands or High Park: the jump waits for it)
+    const holdFor = siteGate(x, z);
     if (holdFor) {
-      toast('Loading Biidaasige Park…', 4000);
-      holdFor.then((ok) => { if (ok) teleportTo(x, z, heading, y); else toast('The park could not load. Try again in a moment.', 4000); });
+      toast(`Loading ${holdFor.label}…`, 4000);
+      holdFor.then((ok) => { if (ok) teleportTo(x, z, heading, y); else toast('That place could not load. Try again in a moment.', 4000); });
       return null;
     }
     if (!cancelTransit()) return null;
@@ -1779,6 +1824,9 @@ async function initApp() {
     controllerManager,
     islandGardenCover,
     waterfrontDinghies,
+    streaming: window.CITY.streaming, // (js/streaming.js: stats(), settled(), openAt(point, heading), request(siteId))
+    get highParkFeatures() { return highParkFeatures; }, // (a site: null until High Park is built, js/streaming.js)
+    get parkCover() { return parkCover; },
     touchControls,
     gamepadControls,
     cameraSystem,
@@ -2065,7 +2113,13 @@ async function initApp() {
     lakeWater.update(elapsed);
     if (waterEdges) waterEdges.update(cameraSystem.camera.position); if (parkCover) parkCover.update(cameraSystem.camera); if (portLands?.update) portLands.update(cameraSystem.camera.position);
     islandGardenCover?.update(cameraSystem.camera.position);
-    updateParkDetail(cameraSystem.camera.position);
+    if (streamingReadyAt) {
+      // (the player's velocity from where they were a frame ago: the scheduler looks two seconds ahead of it, js/streaming.js)
+      const pp = controllerManager.getActiveEntity()?.position || cameraSystem.camera.position;
+      streamFocusV.x = (pp.x - streamLast.x) / dt; streamFocusV.z = (pp.z - streamLast.z) / dt;
+      streamLast.x = pp.x; streamLast.z = pp.z;
+      streaming.tick(pp, streamFocusV, dt);
+    }
     if (skyClouds) skyClouds.update(holding ? 0 : dt);
     precipitation.update(subwayRide.inside || (rideSession.active && cameraSystem.activePresetId === 'pov'));
     if (!holding) {
@@ -2125,7 +2179,8 @@ async function initApp() {
         setLoadingProgress(1);
         window.__CITY_APP.ready = true;
         window.CITY.earlyModels?.release(); // (every module has taken its models)
-        parkDetailReadyAt = performance.now();
+        streamingReadyAt = performance.now();
+        { const pp = controllerManager.getActiveEntity()?.position || cameraSystem.camera.position; streamLast.x = pp.x; streamLast.z = pp.z; }
         openDeepLink();
         if (multiplayer) multiplayer.start({ tourGuide, rideSession, subwayRide, teleportTo, camera: cameraSystem.camera });
         // The phone tiers: the CPU copies of what the GPU now holds go (scene-culling.js), a second pass a little later

@@ -1550,7 +1550,9 @@ function closeHighParkRoads(network, { weekend = torontoWeekend() } = {}) {
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
-function buildHighParkFeatures(scene) {
+// The pieces as units of work (the streaming scheduler runs them a few milliseconds a frame: js/streaming.js, step 1 of
+// docs/streaming-plan.md); buildHighParkFeatures below runs them to the end, as the page always did
+function* buildHighParkFeaturesSteps(scene) {
   const DV = C.DON_VALLEY;
   if (!DV || !DV.highPark) return null;
   const { THREE } = C;
@@ -1564,11 +1566,17 @@ function buildHighParkFeatures(scene) {
   root.add(ground); scene.add(root);
   const colliders = [];
   const flatStats = flatLayers(ground, M, SWH);
+  yield 'flat layers';
   const fences = barriers(root, M, top);
+  yield 'fences';
   const nFountains = fountains(root, M, top, colliders);
+  yield 'fountains';
   const L = lodge(root, M, top, colliders);
+  yield 'lodge';
   coachHouse(root, M, top, colliders);
+  yield 'coach house';
   const zooHerds = animals(root, M, top);
+  yield 'animals';
   const nAnimals = zooHerds.placed;
   // (the models: on every tier unless ?zoo= says otherwise, docs/high-park-zoo-animals.md)
   const zoo = zooHerds.herds.length && ZOO_MODE !== 'boxes' ? zooModels(root, M, zooHerds.herds, zooHerds, 'models') : null;
@@ -1584,8 +1592,12 @@ function buildHighParkFeatures(scene) {
   console.info(`[high-park] features: ${stats.paths} path runs, ${stats.areas} areas, ${stats.barriers} fences & hedges (${stats.posts} posts), ${nFountains} fountains, ${nAnimals} animals, Colborne Lodge ${L ? `(floor ${L.floor.toFixed(1)} m, ridge ${L.ridge.toFixed(1)} m)` : 'missing'}: ${draws} meshes, ${tris} triangles (${flatStats.triangles} draped), in ${stats.ms} ms`);
   return { group: root, colliders, stats, zoo };
 }
+function buildHighParkFeatures(scene) {
+  const g = buildHighParkFeaturesSteps(scene);
+  for (;;) { const r = g.next(); if (r.done) return r.value; }
+}
 
 // (the shapes, for js/park-cover.js: its ground cover keeps off the paths, beds, paved areas and buildings)
 const highParkFeatureShapes = { paths: PATHS, areas: AREAS, buildings: [...BUILDINGS.values()], trail: { ...TRAIL, halfWidth: trailHalfWidth, plantEdge: trailPlantEdge, corridorEdge: trailCorridorEdge, earthAt: trailEarthAt, wide: trailWide } };
-Object.assign(C, { buildHighParkFeatures, closeHighParkRoads, highParkFeatureAt, zooHerdSim, zooWalkProfile: walkProfile, highParkBuildingAt, highParkTorontoWeekend: torontoWeekend, highParkFeatureShapes });
+Object.assign(C, { buildHighParkFeatures, buildHighParkFeaturesSteps, closeHighParkRoads, highParkFeatureAt, zooHerdSim, zooWalkProfile: walkProfile, highParkBuildingAt, highParkTorontoWeekend: torontoWeekend, highParkFeatureShapes });
 })();
