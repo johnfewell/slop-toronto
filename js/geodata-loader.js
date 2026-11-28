@@ -18,7 +18,7 @@
 const MAGIC = 0x31424754; // 'TGB1' little-endian
 
 /** Integers of a stored column, in stored order: undo the byte planes, the width and the zigzag */
-function readInts(u8, base, c) {
+export function readInts(u8, base, c) {
   const { n, w, off } = c;
   if (w === 8) return new Float64Array(u8.slice(base + off, base + off + n * 8).buffer); // doubles, as they are
   const out = new Int32Array(n);
@@ -45,7 +45,7 @@ const med = (a, b, c) => (c >= Math.max(a, b) ? Math.min(a, b) : c <= Math.min(a
  * prediction over rows of that length; else `split` k fields stored field by field (all x's, then all z's...) and
  * `delta` differences (with a split, from the previous tuple's same field), restarting in each array of `runs`.
  */
-function natural(ints, c, runs) {
+export function natural(ints, c, runs) {
   if (c.w === 8) return ints;
   const n = ints.length, out = new Float64Array(n);
   if (c.med) {

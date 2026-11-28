@@ -27,8 +27,9 @@ test('preloaded URLs match ordered scripts and execution waits for Three.js impo
   const response = { ok: true };
   const fetch = (url) => { fetched.push(url); return Promise.resolve(response); };
   const __import = async (url) => {
-    assert.equal(url, './js/geodata-loader.js'); // (source URL; the production build fingerprints it)
-    return { loadGeo: async (request) => { assert.equal(await request, response); return { GEO, POLES }; } };
+    // (source URLs; the production build fingerprints them: the tile files by default, js/tile-loader.js; ?tiles=0 the one database file)
+    assert.equal(url, './js/tile-loader.js');
+    return { loadTiles: async (request, base) => { assert.equal(await request, response); assert.match(base, /^\.\/data\/tiles\/\w+\/$/); return { GEO, POLES }; } };
   };
   // every name the module imports (THREE & TSL apart), as a stub
   const imported = [...moduleScript[1].matchAll(/^\s*import (?:\{([^}]+)\}|\* as (\w+)) from/gm)]
@@ -61,7 +62,8 @@ test('preloaded URLs match ordered scripts and execution waits for Three.js impo
   assert.equal(scripts.length, 0);
   assert.equal(fetched.length, 1);
   // (a desktop's default visit: the Eglinton map, js/city-map-selection.js; tests/eglinton-frame.test.mjs has the rest)
-  assert.match(fetched[0], /^\.\/data\/frames\/eglinton\/toronto-geodata\.bin\?v=[0-9a-f]{12}$/);
+  // (the tile files: the map's index by its hash; ?tiles=0 asks for the one database file, tests/eglinton-frame.test.mjs)
+  assert.match(fetched[0], /^\.\/data\/tiles\/eglinton\/index\.json\?v=[0-9a-f]{10}$/);
   // every script the loader lists, once (the count follows the list: scripts are added often; the geodata loader is
   // imported, not listed)
   // (High Park's terrain pilot loads by default; the Don Valley's data only with ?donvalley=1: see the next tests)
@@ -69,7 +71,7 @@ test('preloaded URLs match ordered scripts and execution waits for Three.js impo
   // (and the schoolyard fences, on by default for a desktop: see their test below)
   // (+ 2: the Eglinton map's tennis and rink additions, whose paths are in the list as ./js/frames/eglinton/..., spread in)
   // (the park's and the Port Lands' detail scripts, cityAppScripts.detail, are not preloaded or run at start-up: js/park-detail.js loads them)
-  assert.equal(links.length, 2 + preloadScript[1].replace(/const detail = \[[\s\S]*?\];/, '').match(/'\.\/js\/[\w-]+\.js'/g).filter((s) => !s.includes('geodata-loader') && !s.includes('/don-valley-data') && !s.includes('/lidar-trees')).length);
+  assert.equal(links.length, 2 + preloadScript[1].replace(/const detail = \[[\s\S]*?\];/, '').match(/'\.\/js\/[\w-]+\.js'/g).filter((s) => !s.includes('geodata-loader') && !s.includes('tile-loader') && !s.includes('/don-valley-data') && !s.includes('/lidar-trees') && !/toronto-(?:sidewalks|traffic-data|transit)\.js/.test(s)).length); // (the sidewalks, traffic data and timetable are in the tile files)
   assert.ok(!links.includes('./js/lidar-trees-data.js') && !links.includes('./js/lidar-trees.js'), 'a default visit loads none of the lidar trees');
   assert.ok(links.includes('./js/school-fences-data.js') && links.includes('./js/school-fences.js'), 'a desktop\'s default visit loads the school fences');
   assert.ok(links.includes('./js/high-park-data.js') && links.includes('./js/don-valley.js'), 'High Park\'s terrain is on by default');
@@ -89,7 +91,7 @@ test('preloaded URLs match ordered scripts and execution waits for Three.js impo
   assert.equal(window.CITY.LIDAR_TREES_CELLS, undefined);
   assert.equal(fetched.length, 1);
   assert.match(scripts[0], /\/quality\.js$/); // source URLs; the production build fingerprints them
-  assert.ok(!scripts.some((src) => src.includes('/toronto-geodata.js')), 'the site loads data/toronto-geodata.bin instead');
+  assert.ok(!scripts.some((src) => src.includes('/toronto-geodata.js')), 'the site loads the city data from the tile files instead');
   assert.ok(!scripts.some((src) => src.includes('/toronto-poles.js')), 'the poles come packed in data/toronto-geodata.bin');
   assert.ok(!scripts.some((src) => src.includes('/toronto-parked-cars.js')), 'so do the parked cars');
   assert.match(scripts.at(-1), /\/main\.js$/);

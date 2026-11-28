@@ -44,6 +44,9 @@
       const params = new URLSearchParams(location.search);
       const { map, desktop } = window.selectCityMap(params);
       const eglinton = map === 'eglinton';
+      // (the city data comes from the tile files, whose far file holds the sidewalks, the traffic data and the TTC's timetable: the
+      // page does not download those three scripts then. ?tiles=0 reads the one database file and the scripts as before)
+      const tiles = params.get('tiles') !== '0';
       // (the page draws the buildings from their polygons (main.js drawnByDefault, or ?massing=1): their colliders are other
       // colliders than the boxes', so it has its own prebuilt patio layout: tools/build-patios.mjs --frame eglinton-drawn, st-ndw9.23)
       const presets = params.get('presets');
@@ -81,7 +84,7 @@
       return Object.assign([
         './js/quality.js',
         './js/early-models.js', // (the start-up .glb downloads, begun by main.js when the scripts are in: st-tw6z)
-        eglinton ? './js/frames/eglinton/toronto-sidewalks.js' : './js/toronto-sidewalks.js',
+        ...(tiles ? [] : [eglinton ? './js/frames/eglinton/toronto-sidewalks.js' : './js/toronto-sidewalks.js']),
         eglinton ? './js/frames/eglinton/toronto-parking-meters.js' : './js/toronto-parking-meters.js',
         eglinton ? './js/frames/eglinton/toronto-benches.js' : './js/toronto-benches.js',
         eglinton ? './js/frames/eglinton/toronto-city-facilities.js' : './js/toronto-city-facilities.js',
@@ -101,8 +104,8 @@
         './js/high-park-features-data.js',
         eglinton ? './js/frames/eglinton/toronto-subway.js' : './js/toronto-subway.js',
         eglinton ? './js/frames/eglinton/toronto-subway-topology.js' : './js/toronto-subway-topology.js',
-        eglinton ? './js/frames/eglinton/toronto-traffic-data.js' : './js/toronto-traffic-data.js',
-        eglinton ? './js/frames/eglinton/toronto-transit.js' : './js/toronto-transit.js',
+        ...(tiles ? [] : [eglinton ? './js/frames/eglinton/toronto-traffic-data.js' : './js/toronto-traffic-data.js',
+          eglinton ? './js/frames/eglinton/toronto-transit.js' : './js/toronto-transit.js']),
         './js/transit.js',
         './js/transit-live.js',
         './js/curb-smooth.js', // (jf-qw7 part 3: the Rosedale pilot's curbs, smoothed where city-config.js builds the islands)
@@ -266,12 +269,21 @@
         './js/mp-protocol.js',
         './js/multiplayer.js',
         './js/main.js'
-      ], { cityMap: map, detail, cityDesktop: desktop, cityLidarCells: params.get('lidarTrees') === '1' && desktop && eglinton }); // (cityAppScripts.cityMap: which city data the page fetches below; .cityDesktop: the test above, for js/lidar-trees.js's message; .cityLidarCells: fetch the Eglinton map's lidar tree cells)
+      ], { cityMap: map, detail, cityDesktop: desktop, cityTiles: tiles, cityLidarCells: params.get('lidarTrees') === '1' && desktop && eglinton }); // (cityAppScripts.cityMap: which city data the page fetches below; .cityTiles: from the tile files; .cityDesktop: the test above, for js/lidar-trees.js's message; .cityLidarCells: fetch the Eglinton map's lidar tree cells)
     })();
     // The city database (window.CITY.GEO), the mapped poles (POLES) and the parked cars (PARKED_CARS): data/toronto-geodata.bin
     // (tools/build-geodata.mjs & tools/pack-geodata.mjs, which set its version to the file's hash), fetched and decoded by
     // js/geodata-loader.js while three.js loads
+    // By default the same data comes from the map's tile files (data/tiles/<map>/, tools/build-tiles.mjs: a far file and a few
+    // files for each 1 km square, js/tile-loader.js puts them back together; docs/streaming-plan.md step 3). ?tiles=0 reads the one
+    // database file as before (to compare the two)
+    const cityTiles = { eglinton: 'd5452d64eb', detail: '58b2c0ff76' }; // (each map's index by its hash: tools/build-tiles.mjs sets them)
     const cityGeo = (() => {
+      if (cityAppScripts.cityTiles) {
+        const map = cityAppScripts.cityMap, base = `./data/tiles/${map}/`;
+        const index = fetch(`${base}index.json?v=${cityTiles[map]}`);
+        return import('./js/tile-loader.js').then((m) => m.loadTiles(index, base));
+      }
       const bin = fetch(cityAppScripts.cityMap === 'eglinton' ? './data/frames/eglinton/toronto-geodata.bin?v=c11b50bdad52' : './data/toronto-geodata.bin?v=4eb48bcae3c4');
       return import('./js/geodata-loader.js').then((m) => m.loadGeo(bin)); // (fingerprinted by the build like the scripts)
     })();

@@ -1,0 +1,26 @@
+[
+ {
+  "name": "s-downtown",
+  "mode": "person",
+  "wait": 12000,
+  "js": "(() => { const a = window.__CITY_APP; a.teleportTo(130, -345, 0); const g = (px, pz) => (window.CITY.cutAt ? window.CITY.cutAt(px, pz) : 0) + (window.CITY.blockAt(px, pz) ? 0.22 : 0); const cam = { pos: [130, g(130, -345) + 1.7, -345], look: [-200, g(-200, -352) + 3, -352], fov: 60 }; a.cameraSystem.cinema = () => cam; })()"
+ },
+ {
+  "name": "s-highpark",
+  "mode": "person",
+  "wait": 12000,
+  "js": "(() => { const a = window.__CITY_APP; a.teleportTo(-6240, -2350, 0); const g = (px, pz) => (window.CITY.cutAt ? window.CITY.cutAt(px, pz) : 0) + (window.CITY.blockAt(px, pz) ? 0.22 : 0); const cam = { pos: [-6240, g(-6240, -2350) + 1.7, -2350], look: [-6200, g(-6200, -2440) + 3, -2440], fov: 62 }; a.cameraSystem.cinema = () => cam; })()"
+ },
+ {
+  "name": "s-rosedale",
+  "mode": "person",
+  "wait": 12000,
+  "js": "(() => { const a = window.__CITY_APP; a.teleportTo(1450, -2900, 0); const g = (px, pz) => (window.CITY.cutAt ? window.CITY.cutAt(px, pz) : 0) + (window.CITY.blockAt(px, pz) ? 0.22 : 0); const cam = { pos: [1450, g(1450, -2900) + 1.7, -2900], look: [1560, g(1560, -2990) + 3, -2990], fov: 60 }; a.cameraSystem.cinema = () => cam; })()"
+ },
+ {
+  "name": "a-skyline",
+  "mode": "person",
+  "wait": 14000,
+  "js": "(() => { const a = window.__CITY_APP; a.teleportTo(-300, 2600, 0); const cam = { pos: [-300, 260, 2600], look: [150, 60, -300], fov: 55 }; a.cameraSystem.cinema = () => cam; })()"
+ }
+]

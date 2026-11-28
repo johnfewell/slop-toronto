@@ -109,6 +109,18 @@ export function buildSite({ root = ROOT, out = path.join(root, 'dist') } = {}) {
     assets.set(rel, name); visiting.delete(rel); write(name, source); return name;
   }
   for (const rel of [...TEXT, 'assets', 'data']) if (fs.existsSync(path.join(root, rel))) copy(rel);
+  // The whole City's tile files (docs/streaming-tiles.md): built in the private pipeline (`node tools/build-tiles.mjs --map city`),
+  // never in git, so the public snapshot has none. SLOP_CITY_TILES names their folder; the deploy uploads them with the site.
+  const cityTiles = process.env.SLOP_CITY_TILES;
+  if (cityTiles) {
+    if (!fs.existsSync(path.join(cityTiles, 'index.json'))) throw new Error(`SLOP_CITY_TILES=${cityTiles} has no index.json`);
+    for (const name of fs.readdirSync(cityTiles)) {
+      const dst = path.join(OUT, 'data/tiles/city', name);
+      fs.mkdirSync(path.dirname(dst), { recursive: true });
+      fs.copyFileSync(path.join(cityTiles, name), dst);
+      bytes += fs.statSync(dst).size; files++;
+    }
+  }
   for (const map of ['detail', 'eglinton']) {
     if (fs.existsSync(path.join(root, geoPath(map)))) write(indexPath(map), JSON.stringify(landingIndex(root, map)));
   }
@@ -134,7 +146,11 @@ export function buildSite({ root = ROOT, out = path.join(root, 'dist') } = {}) {
     // the city database (data/toronto-geodata.bin): the page asks for it by its hash (?v=, set by tools/build-geodata.mjs).
     // It ships gzip'd inside (js/geodata-loader.js inflates it): Cloudflare compresses JS but not
     // application/octet-stream, and the file's own gzip -9 is smaller than the edge's brotli of the JS it replaces
-    '/data/*', '  Content-Type: application/octet-stream', '  Cache-Control: public, max-age=31536000, immutable',
+    '/data/*', '  Cache-Control: public, max-age=31536000, immutable',
+    // (the Content-Type is its own rule, for the .bin files only: a rule that named it for every file under /data/ joined with
+    // another rule's value for the tile indexes, "application/octet-stream, application/json", which the edge does not compress;
+    // the indexes are JSON by their extension, and the edge compresses them: 29 kB to about 8 kB)
+    '/data/*.bin', '  Content-Type: application/octet-stream',
     '/*.glb', '  Content-Type: model/gltf-binary'
   ].join('\n') + '\n');
   return { files, bytes, scripts: scripts.size, manifest };

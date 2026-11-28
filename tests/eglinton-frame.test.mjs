@@ -33,11 +33,12 @@ const FRAME_ADDITIONS = ['./js/frames/eglinton/toronto-tennis.js', './js/frames/
 test('a default visit loads no file of the Eglinton frame; ?map=eglinton swaps in exactly its fifteen scripts and adds its two', () => {
   // (today's map: ?map=detail anywhere, and a phone's default visit; the schoolyard fences' two scripts are on for a desktop by
   // default since 2026-11-17, so these two are compared with ?schoolFences=0, which is how a phone's list reads)
-  const today = scriptsFor('?map=detail&schoolFences=0'), other = scriptsFor('', { touch: true }), egl = scriptsFor('?map=eglinton&schoolFences=0&presets=0'); // (?presets=0: the boxes' page, whose colliders are the boxes')
-  assert.deepEqual(scriptsFor('?map=detail').filter((s) => !s.includes('/school-fences')), today, 'a desktop\'s fences are those two scripts and nothing else');
+  // (?tiles=0: the lists as they were before the tile files, which carry the sidewalks, the traffic data and the timetable: next test)
+  const today = scriptsFor('?map=detail&schoolFences=0&tiles=0'), other = scriptsFor('?tiles=0', { touch: true }), egl = scriptsFor('?map=eglinton&schoolFences=0&presets=0&tiles=0'); // (?presets=0: the boxes' page, whose colliders are the boxes')
+  assert.deepEqual(scriptsFor('?map=detail&tiles=0').filter((s) => !s.includes('/school-fences')), today, 'a desktop\'s fences are those two scripts and nothing else');
   assert.ok(!today.some((s) => s.includes('/frames/')), 'today\'s scripts only');
   assert.deepEqual(other, today, 'a phone\'s default visit is today\'s map');
-  assert.deepEqual(scriptsFor('?map=other', { touch: true }), today, 'any other value is the device\'s default');
+  assert.deepEqual(scriptsFor('?map=other&tiles=0', { touch: true }), today, 'any other value is the device\'s default');
   // (the tennis courts and the rink polygons beyond the detail map's are added to the detail map's records, jf-2g0: its two files
   // stay in the list, each followed by the frame's, which pushes onto them)
   assert.deepEqual(egl.filter((s) => FRAME_ADDITIONS.includes(s)), FRAME_ADDITIONS);
@@ -49,6 +50,18 @@ test('a default visit loads no file of the Eglinton frame; ?map=eglinton swaps i
   assert.deepEqual(swapped.sort(), FRAME_FILES.map((f) => `./js/frames/eglinton/${f}`).sort());
   for (const f of FRAME_ADDITIONS) assert.ok(fs.existsSync(new URL(`../${f}`, import.meta.url)), f);
   for (const f of FRAME_FILES) assert.ok(fs.existsSync(new URL(`../js/frames/eglinton/${f}`, import.meta.url)), f);
+});
+
+test('the tile files carry the sidewalks, the traffic data and the TTC timetable: a default visit downloads those three scripts no more, ?tiles=0 does', () => {
+  const THREE = ['toronto-sidewalks.js', 'toronto-traffic-data.js', 'toronto-transit.js'];
+  for (const [search, dir] of [['?map=eglinton', './js/frames/eglinton/'], ['?map=detail', './js/']]) {
+    const tiles = scriptsFor(`${search}&schoolFences=0`), old = scriptsFor(`${search}&schoolFences=0&tiles=0`);
+    for (const f of THREE) {
+      assert.ok(!tiles.includes(dir + f), `${search}: ${f} is in the tile files`);
+      assert.ok(old.includes(dir + f), `${search}&tiles=0: ${f}`);
+    }
+    assert.deepEqual(old.filter((s) => !THREE.some((f) => s === dir + f)), tiles, 'nothing else changes');
+  }
 });
 
 test('the pages that draw the buildings from their polygons load the drawn-buildings patio layout, the others the boxes\' (st-ndw9.23)', () => {

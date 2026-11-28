@@ -14,7 +14,7 @@ const isNumArr = (a) => Array.isArray(a) && a.length > 0 && a.every((x) => typeo
 const isTuple = (a) => a.length <= 16 && a.some((x) => !Array.isArray(x) || isNumArr(x));
 
 /** The fewest decimals (0-6) at which every value is an exact int32 count, -1 for none (store doubles) */
-function decimals(values) {
+export function decimals(values) {
   for (let d = 0; d <= 6; d++) {
     const p = 10 ** d;
     if (values.every((v) => { const i = Math.round(v * p); return i / p === v && Math.abs(i) < 2 ** 31; })) return d;
@@ -50,7 +50,7 @@ function transform(v, t, runs) {
 }
 
 /** Integers -> the smallest stored form. `runs`: [start, end) of each array (differences restart in each) */
-function packInts(ints, runs = [[0, ints.length]], rasterWidth = 0) {
+export function packInts(ints, runs = [[0, ints.length]], rasterWidth = 0) {
   const cands = [0, 1, 2, 3, 4].map((delta) => ({ split: 1, delta }));
   for (const k of [2, 3, 4]) if (runs.every(([a, b]) => (b - a) % k === 0)) cands.push({ split: k, delta: 0 }, { split: k, delta: 1 });
   if (rasterWidth) cands.push({ med: rasterWidth });
