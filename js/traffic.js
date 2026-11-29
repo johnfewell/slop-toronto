@@ -14,6 +14,8 @@
 // - The player's vehicle or character pushes and is pushed by the traffic (SAT contact, impulses, sparks).
 
 const { vehicleContact, resolveVehicleContact, sweptVehicleContact } = window.CITY;
+// (the late build's slice has run out: a loop yields at its next piece of work, js/late-build.js `lateDue`; never true outside the late build, nor in the tests)
+const due = () => (window.CITY.lateDue ? window.CITY.lateDue() : false);
 const { THREE, buildRoadNetwork, edgeY, SIGNALS, deckHeightAt, SIGNAL_JUNCTIONS, SIGNAL_CROSSINGS } = window.CITY;
 const {
   cityUniforms,
@@ -544,7 +546,9 @@ function* createTrafficSystemSteps(scene, sidewalks, obstacles, pedestrian = {})
   const laneCoord = (e, i) => (e.sx + e.rx * e.lanes[i]) * e.clx + (e.sz + e.rz * e.lanes[i]) * e.clz;
 
   yield 'nodes';
+  let nodesSeen = 0;
   for (const n of nodes) {
+    if ((++nodesSeen & 63) === 0 && due()) yield 'nodes';
     n.box = new Array(n.groupCount).fill(0); // vehicles crossing it from each road (group: on the grid avenue 0, street 1)
     n.crossing = new Array(n.sideCount).fill(0); // vehicles crossing (or about to cross) the crosswalk on each side
     n.approach = new Array(n.sideCount).fill(null); // the edge arriving over each side's crosswalk
@@ -552,7 +556,9 @@ function* createTrafficSystemSteps(scene, sidewalks, obstacles, pedestrian = {})
     n.walkers = []; // pedestrians on its crosswalks
     n.curb = []; // pedestrians at the curbs of its crosswalks, standing or about to (who to queue behind)
   }
+  let edgesSeen = 0;
   for (const e of edges) {
+    if ((++edgesSeen & 127) === 0 && due()) yield 'nodes';
     e.occ = e.lanes.map(() => []); // vehicles in each lane, sorted by position
     // e.inSide / e.outSide: the crosswalks crossed on the way into e.to / out of e.from; e.axisIndex: its group at e.to;
     // e.opposite: the oncoming edge of its road there (road-network.js)
@@ -574,7 +580,9 @@ function* createTrafficSystemSteps(scene, sidewalks, obstacles, pedestrian = {})
   const signalConflicts = []; // (debug: nodes whose crossing roads would share a phase)
   {
     let nodesChecked = 0, conflicts = 0, movedRoads = 0;
+    let seen = 0;
     for (const n of nodes) {
+      if ((++seen & 63) === 0 && due()) yield 'signals';
       if (!n.signal) continue;
       nodesChecked++;
       const J = SIGNALS.junctions[n.sigJ];
@@ -649,7 +657,9 @@ function* createTrafficSystemSteps(scene, sidewalks, obstacles, pedestrian = {})
   const TD = window.CITY.TRAFFIC_DATA;
   const RGL = window.CITY.GEO.roadGraph.links;
   const RANK_DAILY = [400, 1200, 7000, 12000, 14000, 30000, 60000]; // (a street no count reaches, by class, both ways)
+  let dailySeen = 0;
   for (const e of edges) {
+    if ((++dailySeen & 255) === 0 && due()) yield 'signals';
     const l = e.li >= 0 ? RGL[e.li] : null;
     const daily = TD && l ? TD.linkVolume[e.li] : RANK_DAILY[e.rank || (e.axis === 'ave' ? 3 : 1)] || 1200;
     e.daily = l && l[5] !== 0 ? daily : daily / 2; // its own way
@@ -663,25 +673,37 @@ function* createTrafficSystemSteps(scene, sidewalks, obstacles, pedestrian = {})
   };
   const PEAK_PED = HOURLY ? Math.max(...HOURLY.pedestrians) : 1;
   let hour = 18.6, pedLevel = 1;
-  function setHour(h) {
+  // (a generator that yields every few hundred edges when the late build's slice has run out: writing the hour's flow to the ten thousand edges was
+  // 20 ms, 40 on the phone profile, in one step; `setHour` runs it to the end)
+  function* setHourSteps(h) {
     hour = h;
     const f = shareAt(h, 'vehicles');
-    for (const e of edges) e.vph = e.daily * f;
+    let n = 0;
+    for (const e of edges) {
+      e.vph = e.daily * f;
+      if ((++n & 255) === 0 && due()) yield 'hour';
+    }
     pedLevel = Math.min(1, shareAt(h, 'pedestrians') / PEAK_PED);
     nearX = Infinity; // (the spawn weights & targets again)
+  }
+  function setHour(h) {
+    const steps = setHourSteps(h);
+    while (!steps.next().done);
   }
   // the City's turning shares where the approach was counted: [left, straight, right]
   if (TD) {
     const cells = new Map();
+    let turnsSeen = 0;
     for (const t of TD.turns) {
       const k = Math.floor(t[0] / 40) * 100000 + Math.floor(t[1] / 40);
       (cells.get(k) || cells.set(k, []).get(k)).push(t);
+      if ((++turnsSeen & 63) === 0 && due()) yield 'turns';
     }
     let counted = 0;
     yield 'turns';
     let turnEdges = 0;
     for (const e of edges) {
-      if (++turnEdges % 300 === 0) yield 'turns';
+      if ((++turnEdges & 7) === 0 && due()) yield 'turns';
       const n = e.to;
       let best = null, bd = 25;
       for (let a = -1; a <= 1; a++) for (let b = -1; b <= 1; b++) {
@@ -2842,6 +2864,7 @@ function* createTrafficSystemSteps(scene, sidewalks, obstacles, pedestrian = {})
   const crowdOn = pedestrian.crowd !== false && !!crowdLib;
   const crowdDebug = !!pedestrian.overlapDebug && !!crowdLib;
   const crowdGrid = crowdLib ? crowdLib.createGrid(NUM_PEDS) : null;
+  yield 'routesInit';
   const CROWD_RADIUS = 330; // m round the camera that people are steered in: all of them (PED_RADIUS 320), so a group that formed far off already stands scattered when the camera gets there
   const CROWD_CELL = crowdLib ? crowdLib.TUNE.CELL : 3;
   const crowdStats = { shiftN: 0, shiftMax: 0, tiltN: 0, tiltSum: 0, tilt10: 0, tilt20: 0, tiltMax: 0, worst: null, walkerFrames: 0, roadFrames: 0, roadSidewalk: 0, roadCrossing: 0, roomLow: 0, roomMid: 0, roomHigh: 0, passStrict: 0, passLoose: 0, passFree: 0, late: 0, lateFar: 0, wait: 0, cross: 0, walk: 0, tight: 0, noSpot: 0, frames: 0, pairSum: 0, pairMax: 0, last: 0, steered: 0, ghosted: 0, turned: 0, spots: 0, near: 0, ms: 0 };
@@ -3952,6 +3975,15 @@ function* createTrafficSystemSteps(scene, sidewalks, obstacles, pedestrian = {})
   // =========================================================================
   let lastFocusX = Infinity;
   let lastFocusZ = Infinity;
+  // The cars and people come in over `seconds` (game time) instead of all in one frame: the late build starts the system when everything it
+  // needs is built, and the first update placed every car and person at once (a 100 ms frame on the phone profile, and the whole street
+  // empty the frame before). The share placed grows from none to all; where they stand is as always (round the player, out of view).
+  let rampLen = 0, rampT0 = null;
+  function startRamp(seconds, x, z) {
+    rampLen = seconds;
+    rampT0 = null;
+    if (Number.isFinite(x) && Number.isFinite(z)) { lastFocusX = x; lastFocusZ = z; } // (where the player stands: the first update is not a jump)
+  }
   let vehicleCursor = 0;
   let pedCursor = 0;
 
@@ -3963,6 +3995,12 @@ function* createTrafficSystemSteps(scene, sidewalks, obstacles, pedestrian = {})
     const jump = Math.hypot(focusX - lastFocusX, focusZ - lastFocusZ) > 140;
     lastFocusX = focusX;
     lastFocusZ = focusZ;
+    let ramp = 1;
+    if (rampLen > 0) {
+      if (rampT0 === null) rampT0 = elapsed;
+      ramp = clamp((elapsed - rampT0) / rampLen, 0, 1);
+      if (ramp >= 1) rampLen = 0;
+    }
     refreshNear();
     updateView(camera);
 
@@ -3992,24 +4030,25 @@ function* createTrafficSystemSteps(scene, sidewalks, obstacles, pedestrian = {})
     // cannot monopolize a frame. Previous-frame lane lists protect spawn spacing; rebuild before driving.
     // (as many cars as the streets around hold at this hour, carTarget: a car that drove away is retired while there
     // are more than that, and one waiting is placed while there are fewer; the buses always run)
-    let budget = jump ? vehicles.length : 4;
+    const carCap = ramp < 1 ? Math.round(carTarget * ramp) : carTarget;
+    let budget = jump ? vehicles.length : ramp < 1 ? 8 : 4;
     let placedCars = 0;
     for (const c of cars) if (c.edge) placedCars++;
     for (let scanned = 0; scanned < vehicles.length && budget > 0; scanned++) {
       const v = vehicles[vehicleCursor];
       vehicleCursor = (vehicleCursor + 1) % vehicles.length;
       const d = v.edge ? Math.hypot(v.x - focusX, v.z - focusZ) : Infinity;
-      if (d <= (jump ? NEAR_RADIUS : VEHICLE_RADIUS)) continue;
-      if (!v.bus && !v.edge && placedCars >= carTarget) continue;
+      if (d <= (jump || ramp < 1 ? NEAR_RADIUS : VEHICLE_RADIUS)) continue;
+      if (!v.bus && !v.edge && placedCars >= carCap) continue;
       budget--;
-      if (!v.bus && v.edge && placedCars > carTarget) {
+      if (!v.bus && v.edge && placedCars > carCap) {
         retire(v);
         placedCars--;
         continue;
       }
       const was = !!v.edge;
       if (v.bus && busRouter) busRouter.spawn(v, jump);
-      else if (spawnVehicle(v, jump ? 0 : 100, NEAR_RADIUS, !jump) && !was && !v.bus) placedCars++;
+      else if (spawnVehicle(v, jump || ramp < 1 ? 0 : 100, NEAR_RADIUS, !jump) && !was && !v.bus) placedCars++;
     }
     buildOccupancy();
     // the lights around the player see who waits, then step (the rest keep their coordinated timing: nothing to do)
@@ -4096,17 +4135,18 @@ function* createTrafficSystemSteps(scene, sidewalks, obstacles, pedestrian = {})
     walkedNodes.length = 0;
     // (as many people as the City counts around here at this hour, pedTarget: someone who walked away is gone while
     // there are more, and someone new appears while there are fewer)
-    let pedBudget = jump ? NUM_PEDS : 6;
+    const pedCap = ramp < 1 ? Math.round(pedTarget * ramp) : pedTarget;
+    let pedBudget = jump ? NUM_PEDS : ramp < 1 ? 12 : 6;
     let placedPeds = 0;
     for (const p of peds) if (p.placed) placedPeds++;
     for (let scanned = 0; scanned < NUM_PEDS && pedBudget > 0; scanned++) {
       const p = peds[pedCursor];
       pedCursor = (pedCursor + 1) % NUM_PEDS;
       const d = p.placed ? Math.hypot(p.x - focusX, p.z - focusZ) : Infinity;
-      if (d <= (jump ? NEAR_RADIUS : PED_RADIUS)) continue;
-      if (!p.placed && placedPeds >= pedTarget) continue;
+      if (d <= (jump || ramp < 1 ? NEAR_RADIUS : PED_RADIUS)) continue;
+      if (!p.placed && placedPeds >= pedCap) continue;
       pedBudget--;
-      if (p.placed && placedPeds > pedTarget && !p.knock) {
+      if (p.placed && placedPeds > pedCap && !p.knock) {
         if (p.conversation) endConversation(p.conversation);
         p.placed = false;
         p.node = p.mid = null;
@@ -4114,7 +4154,7 @@ function* createTrafficSystemSteps(scene, sidewalks, obstacles, pedestrian = {})
         continue;
       }
       const was = p.placed;
-      if (spawnPed(p, jump ? 0 : 60, jump ? NEAR_RADIUS : 280, !jump) && !was) placedPeds++;
+      if (spawnPed(p, jump || ramp < 1 ? 0 : 60, jump || ramp < 1 ? NEAR_RADIUS : 280, !jump) && !was) placedPeds++;
     }
     for (const p of peds) if (p.placed) avoidPlayer(p);
     meet(dt);
@@ -4177,11 +4217,12 @@ function* createTrafficSystemSteps(scene, sidewalks, obstacles, pedestrian = {})
     }
   }
 
-  setHour(hour);
+  yield* setHourSteps(hour);
   return {
     group,
     update,
     warmSteps,
+    startRamp, // main.js: the late build's cars and people come in over a few seconds
     setHour, // main.js: the time of day (hours) the City's volumes are read at
     getHour: () => hour, // (roadworks.js: the hour the road works start at)
     pedRoutes, // (pedestrian-signals.js: the crosswalks people use)

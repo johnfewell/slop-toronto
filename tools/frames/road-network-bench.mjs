@@ -1,6 +1,8 @@
 // tools/frames/road-network-bench.mjs — times js/road-network.js buildRoadNetwork on today's map or a frame's data
 // (no sidewalks or obstacles: the graph, its lanes and turns), for working on its boot cost off the GPU machine.
-// usage: node tools/frames/road-network-bench.mjs [--frame eglinton] [--runs 3]
+// usage: node tools/frames/road-network-bench.mjs [--frame eglinton] [--runs 3] [--hash] [--steps [--slice 2]]
+// --steps: runs the generator as the late build does (js/late-build.js, docs/start-up-load.md), a slice of --slice ms of CPU time (2 by default: the phone profile's
+//   8 ms, four times slower) from each resume, and prints the longest steps (what lies between two yields), the least of the runs' longest for each place
 import fs from 'node:fs';
 import vm from 'node:vm';
 import { parseArgs } from 'node:util';
@@ -9,7 +11,7 @@ import * as THREE from '../../vendor/three/three.core.js';
 import { unpackGeo } from '../../js/geodata-loader.js';
 
 const ROOT = fileURLToPath(new URL('../..', import.meta.url));
-const { values: A } = parseArgs({ options: { frame: { type: 'string' }, runs: { type: 'string' }, hash: { type: 'boolean' } } });
+const { values: A } = parseArgs({ options: { frame: { type: 'string' }, runs: { type: 'string' }, hash: { type: 'boolean' }, steps: { type: 'boolean' }, slice: { type: 'string' } } });
 import crypto from 'node:crypto';
 const read = (f) => fs.readFileSync(ROOT + f, 'utf8');
 
@@ -30,7 +32,34 @@ export async function loadCity(frame, { extra = [], CITY: more = {} } = {}) {
   return CITY;
 }
 
-if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
+if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1] && A.steps) {
+  const SLICE = Number(A.slice || 2), RUNS = Number(A.runs || 3);
+  let until = Infinity;
+  const cpu = () => { const u = process.cpuUsage(); return (u.user + u.system) / 1000; };
+  const C = await loadCity(A.frame, { CITY: { lateDue: () => cpu() >= until } });
+  const best = new Map();
+  let total = 0, count = 0;
+  for (let run = 0; run < RUNS; run++) {
+    const longest = new Map();
+    let label = 'start', tot = 0, n = 0;
+    const g = C.buildRoadNetworkSteps([], []);
+    for (;;) {
+      const t = cpu();
+      until = t + SLICE;
+      const r = g.next();
+      const d = cpu() - t;
+      tot += d; n++;
+      const k = `${label} -> ${r.done ? 'end' : r.value || '?'}`;
+      if (d > (longest.get(k) || 0)) longest.set(k, d);
+      if (r.done) break;
+      label = r.value || '?';
+    }
+    total = tot; count = n;
+    for (const [k, d] of longest) best.set(k, Math.min(best.get(k) ?? Infinity, d));
+  }
+  console.log(`${A.frame || 'today'}: ${count} steps, ${total.toFixed(0)} ms of CPU in the last run; slice ${SLICE} ms; the longest steps (ms):`);
+  for (const [k, d] of [...best].sort((a, b) => b[1] - a[1]).slice(0, 15)) console.log(`${d.toFixed(1).padStart(7)}  ${k}`);
+} else if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
   const C = await loadCity(A.frame);
   const runs = Number(A.runs || 3);
   for (let r = 0; r < runs; r++) {

@@ -16,7 +16,7 @@ const C = context.window.CITY;
 const { LIGHT, LIGHT_SIGNAL, MISC } = C.POLE_TYPES;
 const PM = C.poleModels;
 const streetcarsSource = fs.readFileSync(new URL('../js/streetcars.js', import.meta.url), 'utf8');
-const stringTramSpans = new Function(`${streetcarsSource.slice(streetcarsSource.indexOf('const SPAN_HANG'), streetcarsSource.indexOf('function* buildTrackwork'))}; return stringTramSpans;`)();
+const stringTramSpans = new Function(`const due = () => false; ${streetcarsSource.slice(streetcarsSource.indexOf('const SPAN_HANG'), streetcarsSource.indexOf('function* buildTrackwork'))}; return stringTramSpans;`)();
 
 const { sites } = C.mappedPoleSites(C.POLES, C);
 const tram = sites.filter((s) => s.tram);

@@ -1,4 +1,6 @@
 (function () {
+// (the late build's slice has run out: a loop yields at its next piece of work, js/late-build.js `lateDue`; never true outside the late build)
+const due = () => (window.CITY.lateDue ? window.CITY.lateDue() : false);
 // js/pedestrian-routes.js
 // Connected sidewalk routes for the pedestrians (mrdoob, Slop New York 0d5d574), built lazily per street & corner as
 // people reach them: two walking lines along each side of a street, crosswalks over signalized corners, and the links
@@ -54,8 +56,13 @@ function createPedestrianRoutes({ walkable: roadWalkable, onSidewalk, midCrossin
   // the same order, whenever they're asked for
   const CELL = 8, cells = new Map(), TILE = 256, PER = TILE / CELL, tiles = new Map(), filled = new Set();
   const cellKey = (ix, iz) => (ix + 4096) * 8192 + iz + 4096;
-  if (detours) {
-    for (const o of obstacles) {
+  // (the furniture goes into its 256 m tiles in pieces when the late build's slice runs out (`stepped`: `midSteps` does it first): thousands of
+  // them were 30 ms on the phone profile. Whether there is any is known at once)
+  let hasFurniture = false;
+  if (detours) for (const o of obstacles) if (o.maxX > o.minX && o.maxZ > o.minZ) { hasFurniture = true; break; }
+  function* indexObstaclesSteps() {
+    let seen = 0;
+    for (const o of detours ? obstacles : []) {
       if (!(o.maxX > o.minX) || !(o.maxZ > o.minZ)) continue;
       stats.obstacles++;
       for (let tx = Math.floor(o.minX / TILE); tx <= Math.floor(o.maxX / TILE); tx++) {
@@ -64,9 +71,10 @@ function createPedestrianRoutes({ walkable: roadWalkable, onSidewalk, midCrossin
           (tiles.get(k) || tiles.set(k, []).get(k)).push(o);
         }
       }
+      if ((++seen & 127) === 0 && due()) yield 'obstacles';
     }
   }
-  const hasFurniture = stats.obstacles > 0;
+  if (!stepped) { const steps = indexObstaclesSteps(); while (!steps.next().done); }
   function fillTile(tx, tz) {
     const key = cellKey(tx, tz);
     if (filled.has(key)) return;
@@ -223,6 +231,7 @@ function createPedestrianRoutes({ walkable: roadWalkable, onSidewalk, midCrossin
     const w0 = performance.now();
     const sides = [-1, 1].map((sign) => ({ sign, mapped: walks ? walkOffsets(e, sign) : null }));
     stats.walkMs += performance.now() - w0;
+    yield 'sides';
     const walkedAcross = sides.some((side) => side.mapped?.offsets);
     for (const { sign, mapped } of sides) {
       if (!mapped) stats.bandSides++;
@@ -355,18 +364,27 @@ function createPedestrianRoutes({ walkable: roadWalkable, onSidewalk, midCrossin
   // the edges whose bounds come within 25 m of the 32 m cell (x, z) is in, in their order in `edges` (a grid of them
   // made the first time it's asked: the landings' search, which used to measure every edge for every crossing's end)
   let edgeCells = null;
+  // (a generator that yields every few edges for the page's late build: the grid of ten thousand was 27 ms on the phone profile; `midSteps` runs it first)
+  function* edgeCellsSteps() {
+    if (edgeCells) return;
+    const cells = new Map();
+    for (let i = 0; i < edges.length; i++) {
+      const e = edges[i];
+      const bx = e.sx + e.dx * e.len, bz = e.sz + e.dz * e.len;
+      for (let ix = Math.floor((Math.min(e.sx, bx) - 25) / 32); ix <= Math.floor((Math.max(e.sx, bx) + 25) / 32); ix++) {
+        for (let iz = Math.floor((Math.min(e.sz, bz) - 25) / 32); iz <= Math.floor((Math.max(e.sz, bz) + 25) / 32); iz++) {
+          const k = cellKey(ix, iz);
+          (cells.get(k) || cells.set(k, []).get(k)).push(i);
+        }
+      }
+      if ((i & 255) === 255 && due()) yield 'edgeCells';
+    }
+    edgeCells = cells;
+  }
   function edgesNear(x, z) {
     if (!edgeCells) {
-      edgeCells = new Map();
-      edges.forEach((e, i) => {
-        const bx = e.sx + e.dx * e.len, bz = e.sz + e.dz * e.len;
-        for (let ix = Math.floor((Math.min(e.sx, bx) - 25) / 32); ix <= Math.floor((Math.max(e.sx, bx) + 25) / 32); ix++) {
-          for (let iz = Math.floor((Math.min(e.sz, bz) - 25) / 32); iz <= Math.floor((Math.max(e.sz, bz) + 25) / 32); iz++) {
-            const k = cellKey(ix, iz);
-            (edgeCells.get(k) || edgeCells.set(k, []).get(k)).push(i);
-          }
-        }
-      });
+      const steps = edgeCellsSteps();
+      while (!steps.next().done);
     }
     return (edgeCells.get(cellKey(Math.floor(x / 32), Math.floor(z / 32))) || []).map((i) => edges[i]);
   }
@@ -388,6 +406,7 @@ function createPedestrianRoutes({ walkable: roadWalkable, onSidewalk, midCrossin
     mids.set(c, result);
     const dx = -c.uz, dz = c.ux;
     for (const line of [-0.75, 0.75]) {
+      yield 'midLine';
       const reach = (sgn) => {
         for (const L of [c.half + 2, c.half + 3, c.half + 4.5]) {
           const p = { x: c.x + sgn * c.ux * L + dx * line, z: c.z + sgn * c.uz * L + dz * line };
@@ -445,6 +464,8 @@ function createPedestrianRoutes({ walkable: roadWalkable, onSidewalk, midCrossin
   // every midblock crossing's tracks, built once at the start (a few hundred metres of lines)
   // (`stepped`: the caller runs `midSteps()`, a generator that builds them a few at a time, before it uses the routes: the page builds them after its first frame)
   function* midSteps() {
+    yield* indexObstaclesSteps();
+    yield* edgeCellsSteps();
     for (const c of midCrossings) {
       yield 'mid';
       yield* acrossMidSteps(c);
@@ -559,7 +580,7 @@ function createPedestrianRoutes({ walkable: roadWalkable, onSidewalk, midCrossin
     let previous = Array.from({ length: width }, (_, j) => j === middle ? { ...a, cost: 0, previous: null } : null);
     const candidates = [];
     for (let i = 1; i <= rows; i++) {
-      if (i % 6 === 0) yield 'detour';
+      if (due()) yield 'detour';
       const row = new Array(width).fill(null);
       for (let j = 0; j < width; j++) {
         if (i === rows && j !== middle) continue;

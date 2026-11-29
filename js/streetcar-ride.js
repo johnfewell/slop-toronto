@@ -160,7 +160,14 @@ function createInteriorMaterial() {
   return mat;
 }
 
-function createStreetcarRide({ scene, streetcars, controllerManager, cameraSystem, selectCamera, onChange, session, trafficSystem, isBlocked = () => false, canInteract = () => true }) {
+// (a generator that yields between the interior's modules for the page's late build, js/late-build.js; `createStreetcarRide` runs it to the end)
+function createStreetcarRide(options) {
+  const steps = createStreetcarRideSteps(options);
+  let r;
+  do r = steps.next(); while (!r.done);
+  return r.value;
+}
+function* createStreetcarRideSteps({ scene, streetcars, controllerManager, cameraSystem, selectCamera, onChange, session, trafficSystem, isBlocked = () => false, canInteract = () => true }) {
   const api = { active: false, car: null, entity: null, prompt: null, featured, action, exit, update, board, boardable, exitPoint, landingAt, dispose };
   const rideSession = session || window.CITY.createTransitRideSession({ controllerManager, cameraSystem });
   if (!streetcars || !streetcars.shape) return api;
@@ -172,8 +179,12 @@ function createStreetcarRide({ scene, streetcars, controllerManager, cameraSyste
   // --- the interior: a mesh per module, one instanced for the gangways, placed on the ridden car each frame ---------
   const group = new THREE.Group();
   group.name = 'StreetcarInterior';
+  yield 'interior';
   const mat = createInteriorMaterial();
-  const modules = SECTIONS.map((len, k) => {
+  const modules = [];
+  for (let k = 0; k < SECTIONS.length; k++) {
+    yield 'interior';
+    const len = SECTIONS[k];
     // (the tail module is the head turned round: its door behind its cab, DOORS[0] from the cab end)
     const door = k === 0 ? DOORS[0] : k === SECTIONS.length - 1 ? -DOORS[0] : DOORS[k];
     const m = new THREE.Mesh(moduleInterior(len, door, k === 0 ? 1 : k === SECTIONS.length - 1 ? -1 : 0, HALF_W), mat);
@@ -182,8 +193,9 @@ function createStreetcarRide({ scene, streetcars, controllerManager, cameraSyste
     m.receiveShadow = true;
     m.matrixAutoUpdate = false;
     group.add(m);
-    return m;
-  });
+    modules.push(m);
+  }
+  yield 'interior';
   const W = HALF_W - 0.07;
   const gangGeo = mergeGeometries([
     box(2 * W - 0.2, 0.1, GANGWAY + 0.5, 0, FLOOR - 0.05, 0, COL.floor),
@@ -654,5 +666,5 @@ function createStreetcarRide({ scene, streetcars, controllerManager, cameraSyste
   return api;
 }
 
-Object.assign(window.CITY, { createStreetcarRide });
+Object.assign(window.CITY, { createStreetcarRide, createStreetcarRideSteps });
 })();

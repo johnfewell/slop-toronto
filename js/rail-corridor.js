@@ -23,6 +23,8 @@
 const { THREE, GEO, QUALITY, blockAt, railLiftAt, railSpanAt, RAIL_LIFTS, waterAt, cutAt, CITY_BOUNDS } = window.CITY;
 const { Fn, color, mix, step, smoothstep, abs, fract, floor, uv, positionWorld, positionGeometry, normalGeometry, float, vec2, sin, dot } = window.CITY.TSL;
 const { cityUniforms, createParkLawnMaterial } = window.CITY;
+// (the late build's slice has run out: a loop yields at its next piece of work, js/late-build.js `lateDue`; never true outside the late build)
+const due = () => (window.CITY.lateDue ? window.CITY.lateDue() : false);
 const { mrt, vec4 } = window.CITY.TSL;
 
 const TILE = 700;
@@ -56,9 +58,12 @@ const toPts = (flat) => {
 // Track geometry
 // ---------------------------------------------------------------------------------------------------------------------
 // At-grade street carriageways in 40 m cells: where a track crosses one it lies flush, with no ballast
-function buildRoadTest() {
+// (a generator that yields in its loop over the roads for the page's late build)
+function* buildRoadTestSteps() {
   const cells = new Map();
+  let roadsSeen = 0;
   for (const r of window.CITY.ROADS) {
+    if ((++roadsSeen & 31) === 0 && due()) yield 'roadTest';
     if (r.raised) continue;
     for (let i = 0; i + 1 < r.pts.length; i++) {
       const a = r.pts[i], b = r.pts[i + 1];
@@ -138,7 +143,7 @@ function buildTrackwork(group) {
   return r.value;
 }
 function* buildTrackworkSteps(group) {
-  const onRoad = buildRoadTest();
+  const onRoad = yield* buildRoadTestSteps();
   const tiles = new Map();
   const tileOf = (x, z) => {
     const k = Math.floor(x / TILE) * 100000 + Math.floor(z / TILE);
@@ -181,6 +186,7 @@ function* buildTrackworkSteps(group) {
   yield 'samples';
   for (const [w, [, , , , flat]] of heavy.entries()) {
     for (let i = 2; i < flat.length; i += 2) {
+      if ((i & 63) === 0 && due()) yield 'samples';
       const ax = flat[i - 2], az = flat[i - 1], bx = flat[i], bz = flat[i + 1];
       const n = Math.max(1, Math.ceil(Math.hypot(bx - ax, bz - az) / 3));
       for (let k = 0; k <= n; k++) {
@@ -214,7 +220,7 @@ function* buildTrackworkSteps(group) {
   const built = new Set();
   let buildingsSeen = 0;
   for (const [cx, cz, ang, parts] of GEO.buildings || []) {
-    if (++buildingsSeen % 3000 === 0) yield 'buildings';
+    if ((++buildingsSeen & 255) === 0 && due()) yield 'buildings';
     const c50x = Math.floor(cx / 50), c50z = Math.floor(cz / 50);
     let near = false;
     for (let a = -1; a <= 1 && !near; a++) for (let b = -1; b <= 1 && !near; b++) near = railCells.has((c50x + a) * 100000 + c50z + b);
@@ -245,7 +251,7 @@ function* buildTrackworkSteps(group) {
     const sloped = { 1: false, '-1': false }; // the previous piece's sides: grassed (true) or walled
     let edge = null; // the previous raised piece's half widths & height (for a deck's end)
     for (let i = 0; i + 1 < P.length; i++) {
-      if (i % 2 === 1) yield 'track';
+      if (due()) yield 'track';
       const a = P[i], b = P[i + 1];
       const L = Math.hypot(b.x - a.x, b.z - a.z);
       if (L < 0.01) continue;
@@ -254,6 +260,7 @@ function* buildTrackworkSteps(group) {
       const n = Math.max(1, Math.ceil(L / 3));
       const seg = L / n;
       for (let k = 0; k < n; k++) {
+        if ((k & 3) === 3 && due()) yield 'track';
         const ax = a.x + tx * seg * k, az = a.z + tz * seg * k;
         const bx = ax + tx * seg, bz = az + tz * seg;
         const mx = (ax + bx) / 2, mz = (az + bz) / 2;
@@ -367,18 +374,34 @@ function* buildTrackworkSteps(group) {
   }
   yield 'materials';
   const bedMat = createBallastMaterial();
+  yield 'materials';
   const railMat = new THREE.MeshStandardNodeMaterial({ color: 0x8e8a84, roughness: 0.35, metalness: 0.85 });
   const wallMat = createConcreteMaterial();
+  yield 'materials';
   const grassMat = createEmbankmentGrassMaterial();
   const first = {};
   const out = [];
-  const mesh = (pos, uvs, mat, name, cast) => {
+  // (a generator: the geometry's arrays, its normals (one per triangle, as computeVertexNormals makes them on a geometry with no index) and its
+  // bounds are made in pieces when the late build's slice runs out: a tile's rails were 30 ms on the phone profile)
+  const mesh = function* (pos, uvs, mat, name, cast) {
     if (!pos.length) return null;
     const g = new THREE.BufferGeometry();
     g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
     if (uvs) g.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
     else g.setAttribute('uv', new THREE.Float32BufferAttribute(new Float32Array((pos.length / 3) * 2), 2));
-    g.computeVertexNormals();
+    yield 'tile';
+    const P = g.attributes.position.array, N = new Float32Array(P.length);
+    for (let t = 0; t + 8 < P.length; t += 9) {
+      const cbx = (P[t + 6] - P[t + 3]), cby = (P[t + 7] - P[t + 4]), cbz = (P[t + 8] - P[t + 5]);
+      const abx = (P[t] - P[t + 3]), aby = (P[t + 1] - P[t + 4]), abz = (P[t + 2] - P[t + 5]);
+      let nx = cby * abz - cbz * aby, ny = cbz * abx - cbx * abz, nz = cbx * aby - cby * abx;
+      const l = Math.hypot(nx, ny, nz) || 1; // (computeVertexNormals' normalizeNormals: a zero normal stays zero)
+      nx /= l; ny /= l; nz /= l;
+      N[t] = N[t + 3] = N[t + 6] = nx; N[t + 1] = N[t + 4] = N[t + 7] = ny; N[t + 2] = N[t + 5] = N[t + 8] = nz;
+      if ((t % 9000) === 0 && t && due()) yield 'tile';
+    }
+    g.setAttribute('normal', new THREE.BufferAttribute(N, 3));
+    yield 'tile';
     g.computeBoundingSphere();
     const m = new THREE.Mesh(g, mat);
     m.name = name;
@@ -391,14 +414,22 @@ function* buildTrackworkSteps(group) {
   };
   yield 'meshes';
   for (const T of tiles.values()) {
+    // (a mesh at a time: the normals of a 700 m tile's rails were 30 ms on the phone profile)
     yield 'tile';
-    out.push({ x: T.x, z: T.z, meshes: [mesh(T.bed, T.bedUv, bedMat, 'RailBallast'), mesh(T.rail, null, railMat, 'RailRails'), mesh(T.wall, null, wallMat, 'RailBridges', true), mesh(T.grass, null, grassMat, 'RailEmbankments')].filter(Boolean) });
+    const meshes = [yield* mesh(T.bed, T.bedUv, bedMat, 'RailBallast')];
+    yield 'tile';
+    meshes.push(yield* mesh(T.rail, null, railMat, 'RailRails'));
+    yield 'tile';
+    meshes.push(yield* mesh(T.wall, null, wallMat, 'RailBridges', true));
+    yield 'tile';
+    meshes.push(yield* mesh(T.grass, null, grassMat, 'RailEmbankments'));
+    out.push({ x: T.x, z: T.z, meshes: meshes.filter(Boolean) });
   }
   if (shade.length) {
     const veilMat = new THREE.MeshBasicNodeMaterial({ color: 0x000000, transparent: true, opacity: 0.32, depthWrite: false });
     // (no sky to reflect under a bridge: the wet-road reflections fade there, as under a car, js/tsl-materials.js)
     veilMat.mrtNode = mrt({ normal: vec4(0.0, 0.0, 0.0, 0.0), metalRough: vec4(0.0, 1.0, 0.0, 0.7) });
-    const veil = mesh(shade, null, veilMat, 'RailBridgeShade');
+    const veil = yield* mesh(shade, null, veilMat, 'RailBridgeShade');
     veil.receiveShadow = false;
     veil.renderOrder = 1;
   }
@@ -579,7 +610,13 @@ function* createRailCorridorSteps(scene, trafficSystem) {
   // Routes: the main lines (no yard, siding or crossover), at least 1.5 km long
   const ways = [];
   for (const [kind, service, , , flat] of GEO.rails || []) if (kind === 1 && !service) ways.push(toPts(flat));
-  const routes = chain(ways).map(makeRoute).filter((r) => r.len > 1500);
+  yield 'routes';
+  const routes = [];
+  for (const src of chain(ways)) {
+    const r = makeRoute(src);
+    if (r.len > 1500) routes.push(r);
+    yield 'routes';
+  }
 
   // The trains: on the long runs, more on the longest (x the tier's `trains`)
   const COACHES = 8;
@@ -594,6 +631,7 @@ function* createRailCorridorSteps(scene, trafficSystem) {
   }
   const nT = Math.max(1, trains.length);
   const locos = new THREE.InstancedMesh(locoGeometry(), createLocoMaterial(), nT);
+  yield 'trains';
   const coaches = new THREE.InstancedMesh(coachGeometry(), createCoachMaterial(), nT * COACHES);
   for (const m of [locos, coaches]) {
     m.castShadow = true;

@@ -23,6 +23,8 @@
 // mapped (the patio layout's input); routedBikewayIntrusion for the bikeways as built round the platforms.
 
 const { THREE, GEO, CITY_BOUNDS, blockAt } = window.CITY;
+// (the late build's slice has run out: a loop yields at its next piece of work, js/late-build.js `lateDue`; never true outside the late build, nor in node)
+const due = () => (window.CITY.lateDue ? window.CITY.lateDue() : false);
 const DATA = GEO.cycling || { kinds: [], bands: [], trails: [], map: [] };
 const K = Object.fromEntries(DATA.kinds.map((k, i) => [k, i]));
 const SW_TOP = CITY_BOUNDS.sidewalkHeight;
@@ -357,7 +359,7 @@ function* bikePaintSteps({ strip, ribbon, symbolStrip, WHITE, YELLOW }) {
   let symbols = 0;
   let bandsSeen = 0;
   for (const b of BANDS) {
-    if (++bandsSeen % 12 === 0) yield 'bikePaint';
+    if (due()) yield 'bikePaint';
     const { P, kind } = b;
     const len = P.len;
     if (b.cross) {
@@ -430,7 +432,7 @@ function* bikePaintSteps({ strip, ribbon, symbolStrip, WHITE, YELLOW }) {
   let trailKm = 0;
   yield 'trails';
   for (const [w, surface, level, flat] of DATA.trails) {
-    yield 'trail';
+    if (due()) yield 'trail';
     const P = prepare(flat, true, level ? SW_TOP : null);
     if (!P) continue;
     if (level) {
@@ -623,7 +625,7 @@ function* bikeLaneShiftSteps(edges) {
   };
   let edgesSeen = 0;
   for (const e of edges) {
-    if (++edgesSeen % 30 === 0) yield 'bikeLanes';
+    if ((++edgesSeen & 7) === 0 && due()) yield 'bikeLanes';
     if (!e.lanes.length || Math.min(e.h0 || 0, e.h1 || 0) > 2) continue;
     let [hi, lo] = bounds(e, ROUTED_GRID);
     if (hi === Infinity && lo === -Infinity) continue;

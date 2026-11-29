@@ -1513,7 +1513,13 @@ function torontoWeekend(now = new Date()) {
   const dow = new Date(Date.UTC(year, site.month - 1, site.day)).getUTCDay();
   return dow === 0 || dow === 6;
 }
-function closeHighParkRoads(network, { weekend = torontoWeekend() } = {}) {
+// (a generator that yields when the late build's slice has run out, js/late-build.js `lateDue`; `closeHighParkRoads` runs it to the end)
+function closeHighParkRoads(network, options) {
+  const steps = closeHighParkRoadsSteps(network, options);
+  for (;;) { const r = steps.next(); if (r.done) return r.value; }
+}
+function* closeHighParkRoadsSteps(network, { weekend = torontoWeekend() } = {}) {
+  const due = () => (C.lateDue ? C.lateDue() : false);
   const t0 = performance.now();
   const DV = C.DON_VALLEY;
   const lines = F.closures.filter(([when]) => when === 0 || weekend).map(([, name, ...f]) => ({ name, pts: pairs(f) }));
@@ -1521,26 +1527,35 @@ function closeHighParkRoads(network, { weekend = torontoWeekend() } = {}) {
   const edges = network?.edges || [];
   const inPark = (e) => DV && DV.inBox(e.sx, e.sz) && DV.inBox(e.sx + e.dx * e.len, e.sz + e.dz * e.len);
   let closed = 0;
+  let seen = 0;
   for (const e of edges) {
+    if ((++seen & 15) === 0 && due()) yield 'closeRoads';
     if (!inPark(e) || e.busOnly) continue;
     // (the edge's points at a quarter, half and three quarters along: all on a closed road)
     if ([0.25, 0.5, 0.75].every((t) => nearClosed(e.sx + e.dx * e.len * t, e.sz + e.dz * e.len * t))) { e.busOnly = true; e.parkClosed = true; closed++; }
   }
   // the open edges that still reach, and are reached from, the city outside the box (iterated to a fixed point)
   const open = edges.filter((e) => !e.busOnly);
-  const reach = (forward) => {
+  const reach = function* (forward) {
     const seen = new Set(open.filter((e) => !inPark(e)));
     const into = new Map();
-    if (!forward) for (const e of open) for (const m of e.moves || []) if (!m.to.busOnly) (into.get(m.to) || into.set(m.to, []).get(m.to)).push(e);
+    let n = 0;
+    if (!forward) {
+      for (const e of open) {
+        if ((++n & 63) === 0 && due()) yield 'closeRoads';
+        for (const m of e.moves || []) if (!m.to.busOnly) (into.get(m.to) || into.set(m.to, []).get(m.to)).push(e);
+      }
+    }
     const stack = [...seen];
     while (stack.length) {
+      if ((++n & 127) === 0 && due()) yield 'closeRoads';
       const e = stack.pop();
       const next = forward ? (e.moves || []).map((m) => m.to).filter((f) => !f.busOnly) : into.get(e) || [];
       for (const f of next) if (!seen.has(f)) { seen.add(f); stack.push(f); }
     }
     return seen;
   };
-  const from = reach(true), to = reach(false);
+  const from = yield* reach(true), to = yield* reach(false);
   let stubs = 0;
   for (const e of open) if (inPark(e) && !(from.has(e) && to.has(e))) { e.busOnly = true; e.parkClosed = true; stubs++; }
   const stats = { weekend, closures: lines.length, closed, stubs, ms: Math.round(performance.now() - t0) };
@@ -1599,5 +1614,5 @@ function buildHighParkFeatures(scene) {
 
 // (the shapes, for js/park-cover.js: its ground cover keeps off the paths, beds, paved areas and buildings)
 const highParkFeatureShapes = { paths: PATHS, areas: AREAS, buildings: [...BUILDINGS.values()], trail: { ...TRAIL, halfWidth: trailHalfWidth, plantEdge: trailPlantEdge, corridorEdge: trailCorridorEdge, earthAt: trailEarthAt, wide: trailWide } };
-Object.assign(C, { buildHighParkFeatures, buildHighParkFeaturesSteps, closeHighParkRoads, highParkFeatureAt, zooHerdSim, zooWalkProfile: walkProfile, highParkBuildingAt, highParkTorontoWeekend: torontoWeekend, highParkFeatureShapes });
+Object.assign(C, { buildHighParkFeatures, buildHighParkFeaturesSteps, closeHighParkRoads, closeHighParkRoadsSteps, highParkFeatureAt, zooHerdSim, zooWalkProfile: walkProfile, highParkBuildingAt, highParkTorontoWeekend: torontoWeekend, highParkFeatureShapes });
 })();

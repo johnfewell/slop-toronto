@@ -15,6 +15,8 @@
 const { THREE, SIGNALS, SIGNAL_TIMING, PXOS = [], blockAt } = window.CITY;
 const { Fn, float, color, uniformArray, instancedBufferAttribute, int, mod, step, mix, uv, texture, fract, positionWorld } = window.CITY.TSL;
 const { mergeGeometries } = window.CITY.Addons;
+// (the late build's slice has run out: a loop yields at its next piece of work, js/late-build.js `lateDue`; never true outside the late build, nor in the tests)
+const due = () => (window.CITY.lateDue ? window.CITY.lateDue() : false);
 
 // The aspects' symbols, white on transparent: the hand (left half), the walking person (right half)
 function symbolTexture() {
@@ -173,7 +175,7 @@ function* buildPedestrianSignalsSteps(scene, traffic, signalClock) {
   yield 'nodes';
   for (const n of network.nodes) {
     if (!n.signal || !n.walkP) continue;
-    yield 'node';
+    if (due()) yield 'node';
     const bySide = new Map();
     for (const t of pedRoutes.across(n)) (bySide.get(t.side) || bySide.set(t.side, []).get(t.side)).push(t);
     for (const [side, tracks] of bySide) {
@@ -210,7 +212,7 @@ function* buildPedestrianSignalsSteps(scene, traffic, signalClock) {
   let midHeads = 0, crossovers = 0;
   yield 'mid';
   for (const c of network.midCrossings) {
-    yield 'mid';
+    if (due()) yield 'mid';
     const tracks = pedRoutes.acrossMid(c);
     const ux = c.ux, uz = c.uz, L = c.half + 2;
     const dx = -uz, dz = ux; // along the road
@@ -360,12 +362,16 @@ function* buildPedestrianSignalsSteps(scene, traffic, signalClock) {
   group.add(poleGroup);
   const poleMesh = instanced(unitCyl, poleMat, poles, true, poleGroup);
   if (poleMesh) poleMesh.userData.shadowStandIn = new THREE.CylinderGeometry(1.11, 1.11, 1, 4, 1, true);
+  yield 'instanced';
   instanced(unitBox, poleMat, arms);
   instanced(pedHousingGeo, housingMat, pedHeads);
+  yield 'instanced';
   instanced(pedLensGeo, pedLensMat, pedHeads, false);
   instanced(carHousingGeo, housingMat, carHeads);
+  yield 'instanced';
   instanced(carLensGeo, carLensMat, carHeads, false);
   instanced(signGeo, signMat, signs);
+  yield 'instanced';
   instanced(lampHousingGeo, housingMat, lamps);
   instanced(lampGeo, lampMat, lamps, false);
   instanced(stopGeo, stopMat, stopSigns);

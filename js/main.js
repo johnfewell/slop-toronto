@@ -518,6 +518,7 @@ async function initApp() {
   // corridor, the road paint) are built a few milliseconds a frame once the first frame is drawn (js/late-build.js, buildTrafficAndTransit
   // below, docs/start-up-load.md): none of it is in the first picture. ?late=0 builds it here, before the first frame, as it was.
   const lateOn = new URLSearchParams(location.search).get('late') !== '0';
+  let lateFrameMs = 0; // (an average of the last frames' interval, ms: the late build's slice shrinks as it nears 48)
   const late = window.CITY.createLateBuild({ slowMs: 10, budgetMs: 8 });
   let trafficHour = null, trafficListener = null;
   // (what the audio, the map and the tour guide hold while the system does not exist: its arrays are filled in place, the rest waits)
@@ -1527,14 +1528,19 @@ async function initApp() {
         o.frustumCulled = false;
       });
       warmed = warm.length;
-      // (a few meshes a frame; one a frame where frames are slow already: a mesh's first draw is a pipeline build, 10 to 60 ms)
-      let per = 3, frameAt = performance.now();
-      for (let k = 0; k < warm.length; k += per) {
-        for (let j = k; j < Math.min(warm.length, k + per); j++) warm[j].o.visible = true;
-        await lateNextFrame();
-        const now = performance.now(), took = now - frameAt;
-        frameAt = now;
-        per = took > 45 ? 1 : took < 24 ? 4 : 2;
+      // (a mesh's first draw is a pipeline build, 10 to 60 ms, unless another mesh with the same material and layout has drawn: `sharesPipelineWith`.
+      // So the ones that build a pipeline of their own go one a frame (two where frames are quick), and the rest, which only join a built one, a few at a time)
+      const own = warm.filter((w) => !w.o.userData.sharesPipelineWith), rest = warm.filter((w) => w.o.userData.sharesPipelineWith);
+      let frameAt = performance.now();
+      for (const [list, perFrame] of [[own, null], [rest, 8]]) {
+        let per = perFrame || 2;
+        for (let k = 0; k < list.length; k += per) {
+          for (let j = k; j < Math.min(list.length, k + per); j++) list[j].o.visible = true;
+          await lateNextFrame();
+          const now = performance.now(), took = now - frameAt;
+          frameAt = now;
+          if (!perFrame) per = took > 30 ? 1 : 2;
+        }
       }
       for (let i = 0; i < 2; i++) await lateNextFrame();
       for (const w of warm) { if (w.count >= 0) w.o.count = w.count; w.o.frustumCulled = w.fc; }
@@ -1560,7 +1566,8 @@ async function initApp() {
       if (C.auditPatioLanesSteps) yield* C.auditPatioLanesSteps(network);
       yield 'closeRoads';
       // the park roads closed to cars: West Road and Colborne Lodge Drive's middle always, all of them on a weekend
-      C.closeHighParkRoads?.(network);
+      if (C.closeHighParkRoadsSteps) yield* C.closeHighParkRoadsSteps(network);
+      else C.closeHighParkRoads?.(network);
     })());
     lateMark('traffic', t0);
     // the cars parked at the curbs where the City allows it, clear of the lanes just built (parked-cars.js): solid to the
@@ -1596,7 +1603,7 @@ async function initApp() {
     lateMark('railCorridor', t0);
     // the streetcars' sounds (audio branch: reads streetcars.cars, safe before the audio exists)
     if (C.Audio && C.Audio.addStreetcars) C.Audio.addStreetcars(streetcars);
-    streetcarRide = await lateCall('streetcarRide', () => C.createStreetcarRide({ ...streetcarRideOptions, streetcars }));
+    streetcarRide = await lateSteps('streetcarRide', C.createStreetcarRideSteps({ ...streetcarRideOptions, streetcars }));
     lateMark('streetcarRide', t0);
     await lateSteps('roadPaint', window.CITY.buildRoadPaintSteps(lateStage, network));
     if (network.releasePaint) network.releasePaint();
@@ -1606,6 +1613,7 @@ async function initApp() {
     lateMark('warmPeople', t0);
     await adoptLateStage();
     lateMark('adopted', t0);
+    if (lateOn) trafficSystem.startRamp?.(8, cameraSystem.currentPos.x, cameraSystem.currentPos.z); // (the cars and the people come in over 8 s, not all in the first frame)
     trafficSystem.update = trafficUpdate;
     const builtIn = Math.round(performance.now() - t0);
     console.info(`[late] traffic and transit built after the first frame in ${builtIn} ms: ${lateLog.join(', ')}; steps over 25 ms: ${late.slow.join(', ') || 'none'}`);
@@ -2207,6 +2215,7 @@ async function initApp() {
     const frameStart = performance.now();
     const cpu0 = cpuTimes || measuring ? performance.now() : 0;
     const rawDt = fixedDt !== null ? fixedDt : (now - lastTime) * 0.001;
+    if (warmedUp && fixedDt === null && rawDt < 0.5) lateFrameMs = lateFrameMs ? lateFrameMs * 0.8 + rawDt * 200 : rawDt * 1000; // (the recent frames' interval, for the late build's slice)
     lastTime = now;
     const dt = fixedDt !== null ? fixedDt : Math.min(Math.max(rawDt, 0.001), 0.05);
 
@@ -2317,9 +2326,12 @@ async function initApp() {
       scene.matrixWorldAutoUpdate = false;
     }
     const cpu1 = cpuTimes || measuring ? performance.now() : 0;
+    const preRender = performance.now();
     shaderTimeHold.render(renderFinal, { hold: holding });
     const renderCpuMs = cpuTimes || measuring ? performance.now() - cpu1 : 0;
-    if (warmedUp) late.tick(Math.max(0, (QUALITY.maxFps ? 1000 / QUALITY.maxFps : 16.7) - (performance.now() - frameStart))); // (the late build's few milliseconds, after this frame's render is submitted)
+    const tickAt = performance.now();
+    if (warmedUp) late.tick(Math.max(0, (QUALITY.maxFps ? 1000 / QUALITY.maxFps : 16.7) - (performance.now() - frameStart)), 48 - lateFrameMs, performance.now() - frameStart); // (the late build's few milliseconds, after this frame's render is submitted; shorter where the frames run close to 50 ms)
+    if (window.__lateFrames && warmedUp) { const e = performance.now(); if (e - frameStart > 40 && window.__lateFrames.length < 500) window.__lateFrames.push([Math.round(frameStart), Math.round(preRender - frameStart), Math.round(tickAt - preRender), Math.round(e - tickAt)]); }
     if (cpuTimes && warmedUp) cpuTimes.add(cpu1 - cpu0, renderCpuMs);
     if (measuring) measurements.record(now, rawDt * 1000, cpu1 - cpu0, renderCpuMs,
       !wasWarmed ? 'startup' : holding ? 'paused' : fixedDt !== null ? 'fixed-step' : document.hidden ? 'hidden' : null);

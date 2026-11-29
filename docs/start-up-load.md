@@ -375,8 +375,78 @@ picture; the cars and people are placed at random, so two pictures differ by who
 
 ### What is left
 
-- The phone profile: the steps that are 20 to 50 ms on desktop are 80 to 200 ms there. The detour search (`detourSteps`, a row at a time), the rail corridor's tiles and the road paint are the next to cut,
-  or the build could wait for the first idle second on a phone.
-- The traffic appears all at once when the build ends (about 20 s after ready on desktop). A fade or a trickle of spawns would be nicer; the vehicles pop in far from the camera as well as near it.
+- The phone profile and the traffic appearing all at once: done in the next section (jf-lo4).
 - The 1.1 s stalls with the main thread idle at 0.3 to 1 s after ready (the park detail's pipelines, GPU process) are in both builds.
 - The audio's streetcar sources and the minimap are only checked by the tests that exist; there is no capture that rides a streetcar within the first 40 s.
+
+## The late build on the phone profile (jf-lo4, 28 November 2026)
+
+PR #268 left about 25 frames of 67 to 150 ms on the phone profile while the traffic and transit layer was built (61 to 74 frames over 50 ms in the first minute after ready, against 39 to 45 before it),
+and the cars and people all came in on one frame when it ended.
+
+### Why
+
+The steps were cut by counts picked on a fast machine (`% 60`, `% 300`, `% 2000`): a step of 5 ms on the desktop is 20 ms on the phone profile (4x CPU throttle), and a few were not cut at all. On the phone profile the
+mini's longest steps were 49 to 68 ms and 79 to 81 of them were over 10 ms (the console's `[late]` line, `late.slow`). And a slice of 5 to 8 ms is a frame over 50 ms where the frame was at 44 ms already: that profile's steady
+frame, with everything built, is 44 ms (p95 47), so every slice on top of it is a coin toss.
+
+### What changed
+
+- **A loop yields when the slice has run out, not after a count.** `CITY.lateDue()` (`js/late-build.js`) is true once the running slice (5 to 8 ms, `tick`) is used up, and always false outside one (the plain functions, `?late=0`, the tests).
+  A builder's loop asks it after a piece of work and yields, so a step is as long as one piece of work on whatever machine it runs on. The scheduler no longer counts a step that the slice cut short as a long one (it made every such step wait for
+  a slice of its own).
+- **The slice follows the frames** (`tick(spare, headroom, used)` in `js/late-build.js`, called from the frame loop in `js/main.js`): it does not take this frame past 46 ms (`used`), shrinks to 0.6 of the room between the last frames' average interval
+  (`lateFrameMs`) and 48 ms (`headroom`), and is not run at all once that is under 2.5 ms, except that every sixth frame in a row of them gets 3 ms so the build goes on. A phone whose frames are light gets the whole slice; one whose frames are at their limit
+  is not made worse, and the build waits (see the cost below).
+- **The builders were cut where a step was long**, each plain function still there for the tests and `?late=0`, the graphs identical (`tools/frames/road-network-bench.mjs --hash`: `abc39e27a46b628d`, as main):
+  the road network (`laneOpen`, `addEdgeGeneral`, `largestComponent` and `computeArms` are generators now, the centreline streets' joins, the stop lines, the paint snapshot, the crosswalks), the cycling lanes, the traffic system's set-up loops,
+  the hour's flow (`setHourSteps`: writing it to the ten thousand edges was one 20 ms step, 40 on the phone profile), the pedestrian routes (the furniture indexed in 256 m tiles in pieces, the grid of edges, the detour search a row at a time),
+  the High Park road closures (`closeHighParkRoadsSteps`), the parked cars, the pedestrian signals, the transit buses, the streetcars (`makeTrackSteps`, the route search, the track graph, the fleet's meshes), the streetcar ride's interior (`createStreetcarRideSteps`),
+  the rail corridor (the road test, the tiles' normals in pieces, a mesh at a time) and the road paint (a cell's arrays in pieces).
+  `node tools/frames/road-network-bench.mjs --steps` times the road network's steps in node, a slice of 2 ms of CPU time (the phone profile's 8 ms, four times slower) at a time: the longest went from 22 ms to about 4 ms (the laptop was shared,
+  so these are the least of three runs).
+- **The cars and people come in over 8 s** (`startRamp` in `js/traffic.js`, started by `main.js` when the build ends): the share placed grows from none to all, and where they stand is as always (round the player, out of view), so the first update is not
+  one 100 ms frame with the whole street empty the frame before.
+- **The stage's meshes that build a pipeline of their own** (no `sharesPipelineWith`) are drawn at nothing one a frame (two where frames are quick), the rest, which only join a built pipeline, eight a frame.
+
+### Measured (Mac mini, phone profile and desktop, interleaved, three rounds each; this branch `8ffa54d14d54` (main `436b8da7` merged in) against main `436b8da7` (build `8f999edd9f3e`) and the build before PR #268, `03a26491`)
+
+The mini was shared with a transcription job in every round ("running alongside it"), so these are relative figures. The shot is `tools/shots/late-frame-times.json` (60 s of frame intervals after ready, the late build not waited for), run by `tools/late-frame-pair.sh`;
+the arms of a round run back to back and their order rotates. Rounds 18 to 20.
+
+| | Frames over 50 ms in the first 60 s after ready | after the first 8 s | over 100 ms | p95 (ms) | p99 (ms) | Ready (s) |
+|---|---|---|---|---|---|---|
+| **Phone, before PR #268** | 44, 52, 54 | 22, 28, 29 | 13, 14, 12 | 47.2, 47.5, 47.9 | 53.5, 54.2, 53.5 | 35.7, 35.4, 40.6 |
+| **Phone, main (PR #268)** | 91, 110, 104 | 62, 83, 77 | 13, 16, 14 | 47.4, 48.0, 47.7 | 68.1, 67.7, 65.8 | 28.4, 28.6, 35.2 |
+| **Phone, this branch** | **57, 48, 44** | 26, 26, 21 | 16, 11, 14 | 46.3, 44.1, 44.5 | 54.9, 55.2, 56.7 | 29.0, 28.3, 29.8 |
+| **Desktop, before PR #268** | 9, 7, 6 | 5, 3, 0 | 3, 4, 2 | 27.9, 25.7, 19.7 | 31.5, 31.6, 31.2 | 36.6, 35.8, 37.8 |
+| **Desktop, main** | 5, 6, 13 | 0, 0, 4 | 1, 1, 3 | 25.4, 21.1, 20.9 | 30.9, 31.2, 31.5 | 33.8, 33.6, 30.6 |
+| **Desktop, this branch** | **6, 6, 5** | 1, 3, 1 | 1, 2, 0 | 21.6, 21.8, 19.3 | 30.7, 30.8, 30.6 | 30.3, 33.6, 33.0 |
+
+An earlier three rounds of this build (15 to 17, before main's last merge) read 56, 41, 48 against 54, 45, 49 before PR #268. (The first 8 s are the page's own start-up stalls, in every build; so is one run of seven frames of 115 to 160 ms, about 15 s after ready
+before PR #268 and 25 s after on main and here, that is jf-qet's downtown hitch: it is 7 of the frames above in every arm.)
+
+- **Desktop**: no frame over 50 ms is added (6, 6 and 5 in the minute against 5, 6, 13 on main and 9, 7, 6 before PR #268); the build's longest step is under 15 ms.
+- **Phone**: the frames over 50 ms in the minute fall from 91 to 110 on main to 44 to 57, **the same as before PR #268 (44 to 54)**; the p95 is under both (44 to 46 ms against 47 to 48) and the p99 is as before PR #268's (55 against 53 to 54; main 66 to 68).
+  The longest step of the build fell from 49 to 68 ms to 13 to 15 ms (79 to 81 steps over 10 ms on main, 5 to 9 in the 60 s after ready here), and the 20 and 25 ms frames between the build's phases are gone.
+- **Time to ready** is not worse: 28 to 30 s on the phone profile against main's 28 to 35 s and 35 to 41 s before PR #268.
+- **The cost: the build takes much longer on the phone profile.** Main builds it in 41 to 42 s there (three runs); here it took 122 s in the one run recorded to its end (traffic 49 s, streetcars 81 s, transit buses 95 s, the rail
+  corridor 106 s, the road paint 117 s) and three runs were not done at 140 s (the traffic job read 61 to 78 s in two of them), so the cars, people, streetcars, buses and trains arrive two to three minutes after ready on that profile. After the build the minute-by-minute count of
+  frames over 50 ms in that 122 s run is 37 in the first, then 7, 6, 5, 3 a minute (the cars and people placed 14 s after it ended). On the desktop the build is done within the 60 s as before (about 20 s after ready), and on a phone whose frames are
+  light the slice is the whole 8 ms; it is only where the frames are already at 44 ms that it waits.
+
+Charts (`docs/images/phone-stutter-frames-phone.png`, `phone-stutter-frames-desktop.png`, round 20, three panels: main, this branch, before PR #268). Stills at the downtown street and High Park, 12 s after the build
+(`docs/images/phone-stutter-still-downtown-before.png` and `-after.png`, `-highpark-`): the same streets; the people and cars near the camera are fewer in the after picture at 12 s because they now arrive out of view and walk or drive in (before, the
+first update put them in view); the markings, crossings and signals are there in both.
+
+### Checks
+
+- `npm test`: all pass (1,954 tests, 10 skipped as on main; `tests/late-build.test.mjs` has new tests for `lateDue`, the slice rules and the trace; two tests that read `streetcars.js` by its text were given the new names).
+- `tools/check-tier-shaders.mjs` on the laptop (the final build): high, medium, low and phone clean.
+- `?late=0` (the old order) is unchanged: `lateDue` is false outside a slice.
+
+### What is left
+
+- On the phone profile the steady frame is 44 ms, so there is no room for the build: it waits for light frames. The build could be cheaper (the road network and the transit layer precomputed at build time into a small file: the graphs are
+  plain numbers and links), or a worker could take the parts whose output is plain data; the knobs are the 48 and 46 ms in `js/main.js` and `js/late-build.js` (`tick`), and the 2.5 ms floor.
+- The longest steps now are the 10 to 15 ms `traffic/avenues`, `links`, `serve`, `inTheWay`, `streetcars/free`, `parkedCars/decode` and `fleetMeshes`, and the garbage collector's pauses (the heap is 1.3 GB).

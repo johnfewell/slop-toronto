@@ -12,6 +12,8 @@
 // - Cost: the matching at the start (a few ms a route); a frame, a step per scheduled bus.
 
 const { TRANSIT } = window.CITY;
+// (the late build's slice has run out: a loop yields at its next piece of work, js/late-build.js `lateDue`; never true outside the late build, nor in the tests)
+const due = () => (window.CITY.lateDue ? window.CITY.lateDue() : false);
 
 // Built in steps (a generator that yields between the routes' matching) for the page's late build, js/late-build.js; `createTransitBuses` runs it through
 function createTransitBuses(traffic) {
@@ -31,7 +33,9 @@ function* createTransitBusesSteps(traffic) {
   // links by 40 m cells (each in every cell its length passes)
   const CELL = 40;
   const grid = new Map();
+  let edgesSeen = 0;
   for (const e of edges) {
+    if ((++edgesSeen & 255) === 0 && due()) yield 'grid';
     if (!(e.len > 0)) continue;
     const ex = e.sx + e.dx * e.len, ez = e.sz + e.dz * e.len;
     for (let ix = Math.floor(Math.min(e.sx, ex) / CELL); ix <= Math.floor(Math.max(e.sx, ex) / CELL); ix++) {
@@ -115,7 +119,7 @@ function* createTransitBusesSteps(traffic) {
     const cand = new Map();
     const seen = new Set();
     for (let j = 0; j < S.length; j += 3) {
-      if (j % 30 === 0) yield 'cand';
+      if (due()) yield 'cand';
       const p = S[j];
       const gx = Math.floor(p.x / CELL), gz = Math.floor(p.z / CELL);
       for (let a = -R; a <= R; a++) {
@@ -123,6 +127,7 @@ function* createTransitBusesSteps(traffic) {
           for (const e of grid.get((gx + a) * 100000 + gz + c) || []) {
             if (seen.has(e)) continue;
             seen.add(e);
+            if (due()) yield 'cand';
             const n = Math.max(2, Math.ceil(e.len / 10));
             let sum = 0, dot = 0, hits = 0, j0 = Infinity, j1 = -1;
             for (let k = 0; k <= n; k++) {
@@ -208,7 +213,7 @@ function* createTransitBusesSteps(traffic) {
       let goal = null, far = null, reached = -1;
       let popped = 0;
       while (heap.length) {
-        if (++popped % 400 === 0) yield 'dijkstra';
+        if ((++popped & 127) === 0 && due()) yield 'dijkstra';
         const [d, e] = pop();
         if (d > dist.get(e)) continue;
         const c = cand.get(e);

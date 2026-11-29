@@ -1,0 +1,13 @@
+[
+  {
+    "name": "late-frame-times",
+    "mode": "cyclist",
+    "time": "midday",
+    "record": true,
+    "wait": 500,
+    "ftSeconds": 20,
+    "ftWaitFor": "",
+    "ftTailSeconds": 4,
+    "js": "(async()=>{window.__lateFrames=[];const placed=[];const ts=window.__CITY_APP&&window.__CITY_APP.trafficSystem;const pt=setInterval(()=>{try{placed.push([Math.round((performance.now()-t00)/1000),ts.cars.filter((c)=>c.edge).length,ts.peds.filter((p)=>p.placed).length]);}catch(e){}},1000);const t00=performance.now();const o=window.__captureShot||{};const sleep=(ms)=>new Promise((r)=>setTimeout(r,ms));const dts=[];let last=performance.now(),stop=false;const t0=last;const tick=()=>{const n=performance.now();dts.push([n-t0,n-last]);last=n;if(!stop)requestAnimationFrame(tick);};requestAnimationFrame(tick);const wf=o.ftWaitFor;if(wf){const lim=performance.now()+120000;while(performance.now()<lim){let ok=false;try{ok=!!(0,eval)(wf);}catch(e){}if(ok){window.__ftMark&&window.__ftMark('wait done');break;}await sleep(250);}await sleep((o.ftTailSeconds??4)*1000);}else{await sleep((o.ftSeconds??20)*1000);}stop=true;clearInterval(pt);const d=dts.map((x)=>x[1]).sort((a,b)=>a-b);const q=(p)=>d[Math.min(d.length-1,Math.floor(d.length*p))];const marks=(window.__ftMarks||[]).map(([name,at])=>({name,t:Math.round(at-t0)})).filter((m)=>m.t>=0);const L=(window.__CITY_APP&&window.__CITY_APP.late&&window.__CITY_APP.late.build)||null;const tr=L&&L.trace?L.trace:[];const long=dts.filter((x)=>x[1]>50).map((x)=>{const end=t0+x[0],beg=end-x[1];const hit=tr.filter((e)=>e[0]<end&&e[0]+e[1]>beg).map((e)=>e[2]+' '+Math.round(e[1])+'ms');return [Math.round(x[0]),Math.round(x[1]),hit.join(' + ')];});return {placed,lateFrames:window.__lateFrames.map((f)=>[Math.round(f[0]-t0),f[1],f[2],f[3]]),longFrames:long,lateSteps:tr.map((e)=>[Math.round(e[0]-t0),e[1],e[2]]),lateBuilt:!!(window.__CITY_APP.late&&window.__CITY_APP.late.built),seconds:Math.round(dts[dts.length-1][0]/100)/10,frames:d.length,p50:q(.5),p95:q(.95),p99:q(.99),max:d[d.length-1],over50:d.filter((x)=>x>50).length,over100:d.filter((x)=>x>100).length,over200:d.filter((x)=>x>200).length,series:dts.map((x)=>[Math.round(x[0]),Math.round(x[1]*10)/10]),marks,heapMB:performance.memory&&Math.round(performance.memory.usedJSHeapSize/1048576)};})()"
+  }
+]

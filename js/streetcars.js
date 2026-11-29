@@ -37,6 +37,10 @@ const TRACK_DRAW = 1200; // trackwork drawn within (m, x the tier's cull)
 const DRAW_RADIUS = 1100; // cars drawn within (m, x the tier's cull)
 const NEAR = 450; // cars within this of the camera see the traffic & are obstacles to it
 
+// (the late build's slice has run out: a loop yields at its next piece of work, js/late-build.js `lateDue`; never true outside the late build)
+const due = () => (window.CITY.lateDue ? window.CITY.lateDue() : false);
+const driveSteps = (steps) => { let r; do r = steps.next(); while (!r.done); return r.value; };
+
 const toPts = (flat) => {
   const out = [];
   for (let i = 0; i < flat.length; i += 2) out.push({ x: flat[i], z: flat[i + 1] });
@@ -103,7 +107,9 @@ function chainWays(ways) {
 // A polyline resampled every ~2 m with arc lengths and heights: the road deck under it followed like a vehicle would
 // (deckHeightAt, stepping at most 0.45 m every 2 m (the decks start 0.3 m up): up a bridge's approach ramp, never onto a flyover passing overhead), the raised
 // right-of-way (a curb island), and in a tunnel a 9% dive to 7.5 m down
-function makeTrack(src, step = 2) {
+// (a generator that yields when the late build's slice has run out, js/late-build.js: a long run's heights took 20 ms on the phone profile; `makeTrack` runs it through)
+const makeTrack = (src, step = 2) => driveSteps(makeTrackSteps(src, step));
+function* makeTrackSteps(src, step = 2) {
   const pts = [{ x: src[0].x, z: src[0].z, f: src[0].f || 0, y: 0 }];
   for (let i = 1; i < src.length; i++) {
     const a = src[i - 1];
@@ -111,13 +117,19 @@ function makeTrack(src, step = 2) {
     const L = Math.hypot(b.x - a.x, b.z - a.z);
     const n = Math.max(1, Math.ceil(L / step));
     for (let k = 1; k <= n; k++) pts.push({ x: a.x + ((b.x - a.x) * k) / n, z: a.z + ((b.z - a.z) * k) / n, f: b.f || 0, y: 0 });
+    if (due()) yield 'trackPts';
   }
   const cum = [0];
-  for (let i = 1; i < pts.length; i++) cum.push(cum[i - 1] + Math.hypot(pts[i].x - pts[i - 1].x, pts[i].z - pts[i - 1].z));
+  for (let i = 1; i < pts.length; i++) {
+    cum.push(cum[i - 1] + Math.hypot(pts[i].x - pts[i - 1].x, pts[i].z - pts[i - 1].z));
+    if ((i & 255) === 0 && due()) yield 'trackCum';
+  }
   let deck = 0;
+  let deckSeen = 0;
   for (const p of pts) {
     deck = deckHeightAt(p.x, p.z, deck, 0.225 * step);
     p.y = Math.max(deck, blockAt(p.x, p.z) ? 0.22 : 0);
+    if ((++deckSeen & 15) === 0 && due()) yield 'trackDeck';
   }
   // tunnels: depth by the distance from the nearest portal along the track
   const into = pts.map(() => Infinity);
@@ -167,10 +179,11 @@ function pointGrid(items, cell) {
   }
   return { grid, cell };
 }
-function nearAlong(track, G, reach) {
+function* nearAlong(track, G, reach) {
   const best = new Map(); // item -> { s, d }
   const { pts, cum } = track;
   for (let i = 0; i < pts.length; i++) {
+    if ((i & 31) === 31 && due()) yield 'near';
     const p = pts[i];
     const ix = Math.floor(p.x / G.cell);
     const iz = Math.floor(p.z / G.cell);
@@ -207,7 +220,7 @@ function* markStreetcarStreets(network, tracks) {
   let marked = 0;
   let edgesSeen = 0;
   for (const e of (network && network.edges) || []) {
-    if (++edgesSeen % 600 === 0) yield 'mark';
+    if ((++edgesSeen & 31) === 0 && due()) yield 'mark';
     if (!(e.len > 0)) continue;
     const reach = (e.half || 6) + 1.5;
     let hits = 0;
@@ -232,7 +245,7 @@ function* buildTracks(network) {
   const tracks = [];
   for (const w of chained) {
     yield 'makeTrack';
-    const t = makeTrack(w);
+    const t = yield* makeTrackSteps(w);
     if (t.len > 150) tracks.push(t);
   }
 
@@ -255,7 +268,7 @@ function* buildTracks(network) {
   yield 'streets';
   let roadsSeen = 0;
   for (const r of ROADS) {
-    if (++roadsSeen % 40 === 0) yield 'streets';
+    if ((++roadsSeen & 7) === 0 && due()) yield 'streets';
     if (r.raised) continue;
     for (let i = 0; i + 1 < r.pts.length; i++) {
       const a = r.pts[i], b = r.pts[i + 1];
@@ -269,7 +282,7 @@ function* buildTracks(network) {
   yield 'edges';
   let edgesSeen = 0;
   for (const e of (network && network.edges) || []) {
-    if (++edgesSeen % 1500 === 0) yield 'edges';
+    if ((++edgesSeen & 63) === 0 && due()) yield 'edges';
     const ex = e.sx + e.dx * e.len, ez = e.sz + e.dz * e.len;
     addTo(edgeGrid, e, Math.min(e.sx, ex) - 10, Math.max(e.sx, ex) + 10, Math.min(e.sz, ez) - 10, Math.max(e.sz, ez) + 10);
   }
@@ -286,6 +299,7 @@ function* buildTracks(network) {
     let side = 0;
     let lanes = 0;
     for (let s = 10; s < t.len - 10; s += 20) {
+      if (due()) yield 'direction';
       sample(t, s, tmp);
       const fx = Math.sin(tmp.yaw), fz = Math.cos(tmp.yaw);
       // the nearest street centre line running alongside
@@ -311,13 +325,13 @@ function* buildTracks(network) {
       }
     }
     let vote = Math.abs(side) >= 3 ? side : lanes;
-    if (!vote) for (const [st, { s }] of nearAlong(t, stopGrid, 14)) vote += rightOf(t, s, st.x, st.z) > 0 ? 1 : -1;
+    if (!vote) for (const [st, { s }] of yield* nearAlong(t, stopGrid, 14)) vote += rightOf(t, s, st.x, st.z) > 0 ? 1 : -1;
     if (vote < 0) {
       t.pts.reverse();
       t.cum = t.cum.map((c) => t.len - c).reverse();
     }
     // stops on its right, within 14 m: dwell positions
-    for (const [st, { s }] of nearAlong(t, stopGrid, 14)) {
+    for (const [st, { s }] of yield* nearAlong(t, stopGrid, 14)) {
       if (s < 20 || s > t.len - 10) continue;
       if (rightOf(t, s, st.x, st.z) > 0 && !t.stops.some((q) => Math.abs(q - s) < 40)) t.stops.push(s);
     }
@@ -337,7 +351,7 @@ function* assignSignals(tracks, network) {
   const midGrid = pointGrid((network.midCrossings || []).filter((c) => c.kind === 'signal'), 20);
   for (const t of tracks) {
     yield 'signals';
-    for (const [n, { s }] of nearAlong(t, sigGrid, 9)) {
+    for (const [n, { s }] of yield* nearAlong(t, sigGrid, 9)) {
       if (s < 15) continue;
       sample(t, s, tmp);
       const fx = Math.sin(tmp.yaw);
@@ -354,7 +368,7 @@ function* assignSignals(tracks, network) {
       t.signals.push({ s, j: n.sigJ, p, half: Math.max(6, (n.hx || 7) + 3) });
     }
     // (and the midblock pedestrian signals it passes: the road's phase, 0; it stops 3 m short of the crossing)
-    for (const [c, { s }] of nearAlong(t, midGrid, 9)) if (s >= 15) t.signals.push({ s, j: SIGNALS.crossingIndex(c.i), p: 0, half: 3 });
+    for (const [c, { s }] of yield* nearAlong(t, midGrid, 9)) if (s >= 15) t.signals.push({ s, j: SIGNALS.crossingIndex(c.i), p: 0, half: 3 });
     t.signals.sort((a, b) => a.s - b.s);
   }
 }
@@ -384,6 +398,7 @@ function* trackGraph(tracks) {
       const k = Math.floor(a.x / 4) * 100000 + Math.floor(a.z / 4);
       if (!dgrid.has(k)) dgrid.set(k, []);
       dgrid.get(k).push({ x: a.x, z: a.z, dx: (b.x - a.x) / L, dz: (b.z - a.z) / L });
+      if ((i & 127) === 127 && due()) yield 'graph';
     }
   }
   const travel = (x, z, dx, dz) => {
@@ -398,7 +413,9 @@ function* trackGraph(tracks) {
   yield 'graph';
   // a way's end lying on another way's segment (its vertex simplified away there): split that segment
   const sgrid = new Map();
-  ways.forEach((w, wi) => {
+  for (let wi = 0; wi < ways.length; wi++) {
+    const w = ways[wi];
+    if (due()) yield 'graph';
     for (let i = 0; i + 1 < w.pts.length; i++) {
       const a = w.pts[i], b = w.pts[i + 1];
       for (let ix = Math.floor(Math.min(a.x, b.x) / 10); ix <= Math.floor(Math.max(a.x, b.x) / 10); ix++) {
@@ -409,10 +426,12 @@ function* trackGraph(tracks) {
         }
       }
     }
-  });
+  }
   yield 'graph';
   const splits = ways.map((w) => w.pts.map(() => []));
-  ways.forEach((w, wi) => {
+  for (let wi = 0; wi < ways.length; wi++) {
+    const w = ways[wi];
+    if ((wi & 3) === 3 && due()) yield 'graph';
     for (const p of [w.pts[0], w.pts[w.pts.length - 1]]) {
       let best = null, bd = 1.0;
       for (const [wj, i] of sgrid.get(Math.floor(p.x / 10) * 100000 + Math.floor(p.z / 10)) || []) {
@@ -429,7 +448,7 @@ function* trackGraph(tracks) {
       }
       if (best && best[2] > 0.001 && best[2] < 0.999) splits[best[0]][best[1]].push({ t: best[2], p });
     }
-  });
+  }
   const nodes = new Map();
   const nodeOf = (p) => {
     const k = `${Math.round(p.x * 5)},${Math.round(p.z * 5)}`;
@@ -438,7 +457,9 @@ function* trackGraph(tracks) {
     return n;
   };
   const arcs = [];
-  ways.forEach((w, wi) => {
+  for (let wi = 0; wi < ways.length; wi++) {
+    const w = ways[wi];
+    if (due()) yield 'graph';
     const seq = [];
     w.pts.forEach((p, i) => {
       seq.push(p);
@@ -458,7 +479,7 @@ function* trackGraph(tracks) {
       B.out.push(back);
       arcs.push(fwd, back);
     }
-  });
+  }
   return { arcs, nodes, used: new Set() };
 }
 
@@ -466,7 +487,7 @@ function* trackGraph(tracks) {
 // pieces (Dijkstra over pieces, a turn of at most 50 degrees from one to the next) from near the line's start to near
 // its end, each piece costing its length, more the further it lies from the line (squared) and much more heading
 // against it. Where the tracks don't go on as the line does: cut there, on again from the next track on the line.
-function routeOnTracks(G, pat) {
+function* routeOnTracks(G, pat) {
   const S = [];
   for (let i = 0; i + 1 < pat.pts.length; i++) {
     const a = pat.pts[i], b = pat.pts[i + 1];
@@ -531,9 +552,12 @@ function routeOnTracks(G, pat) {
     return bj < 0 ? null : { j: bj, d: bd };
   };
   // the pieces along the line, priced
+  yield 'routeGrid';
   const info = new Map();
   let minJ = Infinity, maxJ = -1;
+  let arcsSeen = 0;
   for (const arc of G.arcs) {
+    if ((++arcsSeen & 3) === 0 && due()) yield 'routeArcs';
     if (!near(arc.a.x, arc.a.z) && !near(arc.b.x, arc.b.z) && !near((arc.a.x + arc.b.x) / 2, (arc.a.z + arc.b.z) / 2)) continue;
     const n = Math.max(1, Math.ceil(arc.len / 8));
     let sum = 0, dot = 0, hits = 0, j0 = Infinity, j1 = -1;
@@ -596,7 +620,9 @@ function routeOnTracks(G, pat) {
       }
     }
     let goal = null, far = null, reached = -1;
+    let popped = 0;
     while (heap.length) {
+      if ((++popped & 63) === 0 && due()) yield 'routeSearch';
       const [d, arc] = pop();
       if (d > dist.get(arc)) continue;
       const c = info.get(arc);
@@ -793,7 +819,7 @@ function* freeRuns(G, routes) {
   yield 'free';
   let arcsSeen = 0;
   for (const a of G.arcs) {
-    if (++arcsSeen % 300 === 0) yield 'free';
+    if ((++arcsSeen & 15) === 0 && due()) yield 'free';
     if (a.k >= 10) continue; // (against the tracks' direction of travel)
     const mx = (a.a.x + a.b.x) / 2, mz = (a.a.z + a.b.z) / 2;
     if (!covered(mx, mz, a.dx, a.dz) || !covered(a.a.x, a.a.z, a.dx, a.dz) || !covered(a.b.x, a.b.z, a.dx, a.dz)) free.add(a);
@@ -830,7 +856,7 @@ function* freeRuns(G, routes) {
     if (len < 30) continue;
     const src = [{ x: seq[0].a.x, z: seq[0].a.z, f: seq[0].f }, ...seq.map((a) => ({ x: a.b.x, z: a.b.z, f: a.f }))];
     for (const a of seq) if (!a.w.drawn) G.used.add(a.w);
-    const t = makeTrack(src, 4);
+    const t = yield* makeTrackSteps(src, 4);
     t.sign = ['', 'NOT IN SERVICE'];
     t.pattern = { route: '', dir: -1, speed: 4, perHour: new Array(24).fill(0), stops: [], sign: t.sign, free: true };
     t.free = true;
@@ -853,7 +879,7 @@ function* buildRoutes(tracks, network) {
   yield 'graph';
   for (const pat of pats) {
     yield 'route';
-    let pieces = routeOnTracks(G, pat);
+    let pieces = yield* routeOnTracks(G, pat);
     if (!pieces.length) {
       const src = snapToTracks(tracks, pat);
       if (!src) continue;
@@ -862,12 +888,13 @@ function* buildRoutes(tracks, network) {
     } else if (pieces.length > 1) cut.push(`${pat.sign[0]} (${pieces.length})`);
     for (const src of pieces) {
     // (every 4 m: a route is a car's path only, its rails drawn from the tracks; half the memory of 2 m)
-    const t = makeTrack(src, 4);
+    const t = yield* makeTrackSteps(src, 4);
     t.pattern = pat;
     t.sign = pat.sign;
     // its stops, in order along it
     let i0 = 0;
     for (const st of pat.stops) {
+      if (due()) yield 'routeStops';
       let bi = -1, bd = 25;
       for (let i = i0; i < t.pts.length; i++) {
         const d = Math.hypot(t.pts[i].x - st.x, t.pts[i].z - st.z);
@@ -898,7 +925,7 @@ function* buildRoutes(tracks, network) {
   routes.extraTrack = [];
   for (const w of G.used) {
     yield 'extra';
-    routes.extraTrack.push(makeTrack(w.pts.map((p) => ({ x: p.x, z: p.z, f: w.f }))));
+    routes.extraTrack.push(yield* makeTrackSteps(w.pts.map((p) => ({ x: p.x, z: p.z, f: w.f }))));
   }
   console.info(`[streetcars] ${routes.length} routes (${routes.length - free.length} from the TTC's timetable, ${free.length} runs of track it leaves empty, ${Math.round(free.reduce((n, t) => n + t.len, 0) / 1000)} km) on the tracks (${G.arcs.length / 2} pieces of track)${cut.length ? `; cut where the tracks don't go on: ${cut.join(', ')}` : ''}${snapped.length ? `; snapped (no way through): ${snapped.join(', ')}` : ''}`);
   return routes;
@@ -945,7 +972,7 @@ function* stringTramSpansSteps(spans, contact, push) {
   const stats = { spans: 0, hangers: 0, dropped: 0 };
   let spansSeen = 0;
   for (const { a, b, trim } of spans) {
-    if (++spansSeen % 60 === 0) yield 'spans';
+    if ((++spansSeen & 3) === 0 && due()) yield 'spans';
     const ex = b.x - a.x, ez = b.z - a.z;
     // the contact wire's segments in the cells along the span, and where the span crosses each (t along the span)
     const seen = new Set(), hits = [];
@@ -1002,7 +1029,7 @@ function* buildTrackwork(group, tracks) {
   for (const t of tracks) {
     const P = t.pts;
     for (let i = 0; i + 1 < P.length; i++) {
-      if (i % 400 === 399) yield 'trackwork';
+      if ((i & 31) === 31 && due()) yield 'trackwork';
       const a = P[i];
       const b = P[i + 1];
       if ((a.f & 2) && (b.f & 2)) continue; // in the tunnel
@@ -1227,6 +1254,7 @@ function* createStreetcarsSteps(scene, trafficSystem) {
     }
   }
   if (routed) {
+    yield 'fleetRuns';
     setHeadways(true);
     T.onHour(() => setHeadways(false));
   } else {
@@ -1240,13 +1268,19 @@ function* createStreetcarsSteps(scene, trafficSystem) {
   yield 'fleet';
   const bodyMat = createStreetcarMaterial(0xfff1d6);
   // the destination signs: route number, name & destination (transit.js), front & back
+  yield 'fleetAtlas';
   const atlas = routed ? T.signAtlas(routes.map((t) => t.sign), 1.6 / 0.34) : null;
   for (const t of routes) t.signRow = atlas.rowOf(t.sign);
+  yield 'fleetMaterials';
   const headMat = atlas ? createStreetcarMaterial(0xfff1d6, atlas) : bodyMat;
+  yield 'fleetMaterials';
   const tailMat = createStreetcarMaterial(0xff2a1c, atlas, true);
+  yield 'fleetGeometry';
   const noseGeo = moduleGeometry(SECTIONS[0], true, DOORS[0]);
   const tailGeo = atlas ? noseGeo.clone() : noseGeo;
+  yield 'fleetGeometry';
   const midGeos = SECTIONS.map((l, k) => moduleGeometry(l, false, DOORS[k]));
+  yield 'fleetMeshes';
   const gangwayGeo = new THREE.BoxGeometry(HALF_W * 1.9, HEIGHT - 0.6, GANGWAY + 0.2).translate(0, 0.4 + (HEIGHT - 0.6) / 2, 0);
   // the pantograph & its roof pod on the middle module
   const pantoGeo = mergeGeometries([
@@ -1256,6 +1290,7 @@ function* createStreetcarsSteps(scene, trafficSystem) {
   ].map((g) => g.toNonIndexed()));
   // (drawn at once: those within DRAW_RADIUS; a timetabled fleet comes and goes, so room for the most there could be)
   const count = Math.max(1, routed ? 160 : cars.length);
+  yield 'fleetMeshes';
   const doorData = [noseGeo, tailGeo, ...midGeos.slice(1, 4)].map((geo) => {
     const data = new THREE.InstancedBufferAttribute(new Float32Array(count), 1);
     geo.setAttribute('doorOpen', data);
@@ -1270,6 +1305,7 @@ function* createStreetcarsSteps(scene, trafficSystem) {
     g.setAttribute('signRow', a);
     return a;
   }) : [];
+  yield 'fleetMeshes';
   const head = new THREE.InstancedMesh(noseGeo, headMat, count);
   const tail = new THREE.InstancedMesh(tailGeo, tailMat, count);
   const mids = midGeos.slice(1, 4).map((g) => new THREE.InstancedMesh(g, bodyMat, count));

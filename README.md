@@ -111,6 +111,11 @@ as skipped, with the reason, when it is missing:
   `--width` and `--panel-height` (see the top of the file), reads any number of metrics JSON files and writes a PNG.
   Run before and after back to back on the same mini and say so: frame times from a shared mini are relative
   evidence, not budgets.
+  For the late build (the traffic and transit layer built after the first frame, docs/start-up-load.md),
+  `tools/shots/late-frame-times.json` records the 60 s after ready with the late build's steps over 3 ms and the frames each one
+  fell in, and `tools/late-frame-pair.sh <phone|desktop> <round> <port> <arm=built folder>...` runs one round of builds back to
+  back (the phone profile is the recipe above); `node tools/frames/road-network-bench.mjs --steps` times the road network's
+  steps in node, a slice of 2 ms of CPU time (the phone profile's 8 ms, four times slower) at a time.
 - **Shader check on every quality tier:** a shader that breaks on one tier only (the medium tier's shore water, whose
   fragment shader had an empty struct, so its render pipeline was invalid) passes `npm test` and every high-tier capture.
   `tools/check-tier-shaders.mjs` loads the built page on the mini at high, medium, low and phone (low in a 412x915 touch

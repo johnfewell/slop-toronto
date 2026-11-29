@@ -14,6 +14,8 @@ const { CITY_BOUNDS, isOnLand, SIGNAL_JUNCTIONS, SIGNAL_CROSSINGS = [], PXOS = [
 const bridgeAt = window.CITY.bridgeAt || (() => false); // (city-config.js: road bridges over the water at street level)
 const ALL_AVENUES = window.CITY.ALL_AVENUES || []; // a rectangular grid's avenues & cross streets (none in Abuja)
 const ALL_STREETS = window.CITY.ALL_STREETS || [];
+// (the late build's slice has run out: a loop yields at its next piece of work, js/late-build.js `lateDue`; never true outside the late build, nor in the tests)
+const due = () => (window.CITY.lateDue ? window.CITY.lateDue() : false);
 
 const CELL = 32;
 const Z_MIN = Math.floor(CITY_BOUNDS.minZ) - 20; // the detailed city
@@ -47,11 +49,14 @@ function* buildRoadNetworkSteps(sidewalks, obstacles) {
       }
     }
   }
-  for (const r of sidewalks) insert({ minX: r.minX, maxX: r.maxX, minZ: r.minZ, maxZ: r.maxZ, curb: true });
   let inserted = 0;
+  for (const r of sidewalks) {
+    insert({ minX: r.minX, maxX: r.maxX, minZ: r.minZ, maxZ: r.maxZ, curb: true });
+    if ((++inserted & 63) === 0 && due()) yield 'hash';
+  }
   for (const r of obstacles) {
     insert(r);
-    if (++inserted % 3000 === 0) yield 'hash';
+    if ((++inserted & 63) === 0 && due()) yield 'hash';
   }
   yield 'hash';
 
@@ -80,6 +85,7 @@ function* buildRoadNetworkSteps(sidewalks, obstacles) {
   // irregular sidewalks may reach a little past their curbs, a whole park's bounds take in the streets around it and a
   // median's bounds both its roadways, so only a curb right at (x, z), median malls by
   // their real outline and other obstacles under 50 m across count
+  yield 'avenues';
   const MEDIANS = window.CITY.BLOCKS.filter((b) => b.median);
   const medianBox = (r) => MEDIANS.some((b) => Math.abs(b.minX - r.minX) < 0.6 && Math.abs(b.maxX - r.maxX) < 0.6 && Math.abs(b.minZ - r.minZ) < 0.6 && Math.abs(b.maxZ - r.maxZ) < 0.6);
   const medianCells = new Map(); // 64 m cells -> the medians reaching into them
@@ -92,6 +98,7 @@ function* buildRoadNetworkSteps(sidewalks, obstacles) {
       }
     }
   }
+  yield 'avenues';
   function nearMedian(x, z, clear) {
     for (const b of medianCells.get(Math.floor(x / 64) * 100000 + Math.floor(z / 64)) || []) {
       if (x < b.minX - clear || x > b.maxX + clear || z < b.minZ - clear || z > b.maxZ + clear) continue;
@@ -126,6 +133,7 @@ function* buildRoadNetworkSteps(sidewalks, obstacles) {
         : half >= 4.4 ? [-1.8, 1.8] : null);
   const avenues = [];
   for (const ave of ALL_AVENUES) {
+    if (due()) yield 'avenues';
     if (ave.isHighway) continue;
     const segs = ave.segs || [{ z0: ave.minZ, z1: ave.maxZ, dir: ave.dir }];
     // the avenue's stretch at z (or the nearest one within an intersection's reach of its ends)
@@ -212,6 +220,7 @@ function* buildRoadNetworkSteps(sidewalks, obstacles) {
   const pieces = [];
   const runs = new Map();
   for (let i = 0; i <= Z_MAX - Z_MIN; i++) {
+    if ((i & 63) === 63 && due()) yield 'avenues';
     const z = Z_MIN + i;
     const seen = new Set();
     let prev = null;
@@ -326,7 +335,7 @@ function* buildRoadNetworkSteps(sidewalks, obstacles) {
     // Links the grid already carries: most of their length runs along an avenue (north-south) or a cross street
     const links = [];
     for (let li = 0; li < RG.links.length; li++) {
-      if (li % 150 === 149) yield 'links';
+      if ((li & 7) === 7 && due()) yield 'links';
       const [a, b, ni, w, lanes, dir, inner, rank, ih] = RG.links[li];
       const pts = [pos[a]];
       for (let k = 0; k < inner.length; k += 2) pts.push({ x: inner[k], z: inner[k + 1], h: vh(inner[k], inner[k + 1], ih ? ih[k / 2] : 0) });
@@ -344,6 +353,7 @@ function* buildRoadNetworkSteps(sidewalks, obstacles) {
     // the roads it crosses on the way split there into junctions
     const polyLen = (P) => P.reduce((t, p, k) => (k ? t + Math.hypot(p.x - P[k - 1].x, p.z - P[k - 1].z) : 0), 0);
     for (const m of window.CITY.ROAD_LINKS || []) {
+      if (due()) yield 'links';
       const endNear = (p) => {
         let bi = -1, bd = 8;
         for (const l of links) for (const i of [l.a, l.b]) if (Math.hypot(pos[i].x - p.x, pos[i].z - p.z) < bd) [bi, bd] = [i, Math.hypot(pos[i].x - p.x, pos[i].z - p.z)];
@@ -378,6 +388,7 @@ function* buildRoadNetworkSteps(sidewalks, obstacles) {
     // One-way streets the buses run both ways on (city-config.js BUS_CONTRAFLOWS: OpenStreetMap's oneway:bus=no, which
     // the road graph doesn't carry): two-way, the way against the one-way for buses only (e.busOnly)
     for (const c of window.CITY.BUS_CONTRAFLOWS || []) {
+      if (due()) yield 'links';
       let best = null, bd = 15;
       for (const l of links) {
         if (!l.dir || l.name !== c.name) continue;
@@ -405,11 +416,15 @@ function* buildRoadNetworkSteps(sidewalks, obstacles) {
     // (where they are, the most important road's: a side street's end a few metres off Bloor Street doesn't pull Bloor's
     // junction off its line, and the lanes along Bloor into its kerb)
     const nodeRank = new Map(), topRank = new Map();
+    yield 'links';
     for (const l of links) for (const i of [l.a, l.b]) nodeRank.set(i, Math.max(nodeRank.get(i) ?? -1, l.rank));
     for (const [i, rk] of nodeRank) topRank.set(find(i), Math.max(topRank.get(find(i)) ?? -1, rk));
+    yield 'links';
     const sum = new Map();
     const counted = new Set();
+    let sumSeen = 0;
     for (const l of links) {
+      if ((++sumSeen & 127) === 0 && due()) yield 'links';
       for (const i of [l.a, l.b]) {
         if (counted.has(i)) continue;
         counted.add(i);
@@ -496,7 +511,7 @@ function* buildRoadNetworkSteps(sidewalks, obstacles) {
     const DEG = Math.PI / 180;
     let linksDone = 0;
     for (const l of links) {
-      if (++linksDone % 60 === 0) yield 'runs';
+      if (due()) yield 'runs';
       const A = junction(find(l.a));
       const B = junction(find(l.b));
       if (A === B) continue;
@@ -581,12 +596,19 @@ function* buildRoadNetworkSteps(sidewalks, obstacles) {
     // splits a way where a bike lane starts, a bridge, a name): a short run from a junction to there, the same road
     // going on nearly straight beyond it, becomes one run with the next (Carlton Street at Jarvis, Dundas Street East at
     // Jarvis)
+    yield 'runs';
     const runsAt = new Map();
-    for (const r of runs) for (const n of [r.from, r.to]) (runsAt.get(n) || runsAt.set(n, []).get(n)).push(r);
+    let runsSeen = 0;
+    for (const r of runs) {
+      for (const n of [r.from, r.to]) (runsAt.get(n) || runsAt.set(n, []).get(n)).push(r);
+      if ((++runsSeen & 255) === 0 && due()) yield 'runs';
+    }
     const sameLanes = (p, q) => p.fwd.join() === q.fwd.join() && p.back.join() === q.back.join() && Math.abs(p.half - q.half) < 0.5 && p.axis === q.axis && !p.busOnly && !q.busOnly;
     const turnRound = (r) => Object.assign(r, { from: r.to, to: r.from, fwd: r.back, back: r.fwd, busOnly: r.busOnly && (r.busOnly === 'fwd' ? 'back' : 'fwd') });
     const gone = new Set();
+    let joinSeen = 0;
     for (const [n, at] of runsAt) {
+      if ((++joinSeen & 63) === 0 && due()) yield 'runs';
       if (at.length !== 2 || !n.general || n.shape || n.rim) continue;
       const [p, q] = at;
       if (p === q || p.from === q.to || p.to === q.from) continue;
@@ -604,6 +626,7 @@ function* buildRoadNetworkSteps(sidewalks, obstacles) {
       far[far.indexOf(q)] = p;
       at.length = 0;
     }
+    yield 'runs';
     runs = runs.filter((r) => !gone.has(r));
     if (window.CITY.DEBUG_ROADS !== false) console.info(`[roads] centreline streets: ${links.length} links not on the grid, ${runs.length} straight runs`);
     return runs;
@@ -664,9 +687,11 @@ function* buildRoadNetworkSteps(sidewalks, obstacles) {
     }
     return false;
   };
-  const laneOpen = (x0, z0, dx, dz, span, o, line = null, half = 0) => {
+  // (a generator: it yields every few points when the late build's slice has run out)
+  const laneOpen = function* (x0, z0, dx, dz, span, o, line = null, half = 0) {
     const clear = Math.min(12, span / 2);
     for (let t = clear; t <= span - clear + 1e-6; t += 2.5) {
+      if (due()) yield 'laneOpen';
       const x = x0 + dx * t - dz * o, z = z0 + dz * t + dx * o;
       if (!blockedOnStreet(x, z, LANE_CLEAR)) continue;
       // (over the water only on a bridge's deck)
@@ -675,7 +700,7 @@ function* buildRoadNetworkSteps(sidewalks, obstacles) {
     }
     return true;
   };
-  function addEdgeGeneral(from, to, axis, lanes, half, divided, line = null, li = -1, rank = 0) {
+  function* addEdgeGeneral(from, to, axis, lanes, half, divided, line = null, li = -1, rank = 0) {
     const x0 = from.x;
     const z0 = from.z;
     const span = Math.hypot(to.x - x0, to.z - z0);
@@ -686,7 +711,11 @@ function* buildRoadNetworkSteps(sidewalks, obstacles) {
     // no road climbs steeper than 15% (a ramp is 5.5%): a steeper link is a junk join between a deck and the ground
     if (Math.abs(h1 - h0) > span * 0.15) return;
     // a deck's lanes run clear of whatever stands on the ground beneath it
-    const open = Math.min(h0, h1) > 2 ? lanes.slice() : lanes.filter((o) => laneOpen(x0, z0, dx, dz, span, o, line, half));
+    let open = lanes.slice();
+    if (!(Math.min(h0, h1) > 2)) {
+      open = [];
+      for (const o of lanes) if (yield* laneOpen(x0, z0, dx, dz, span, o, line, half)) open.push(o);
+    }
     if (!open.length) return;
     edges.push({ from, to, axis, x0, z0, dx, dz, rx: -dz, rz: dx, span, half, lanes: open.sort((p, q) => p - q), moves: [], general: true, cand: lanes, divided: !!divided, line, h0, h1, li, rank });
   }
@@ -718,12 +747,12 @@ function* buildRoadNetworkSteps(sidewalks, obstacles) {
   }
   yield 'edges';
   for (const r of genRuns) {
-    yield 'edge';
+    if (due()) yield 'edge';
     const n0 = edges.length;
-    if (r.fwd.length) addEdgeGeneral(r.from, r.to, r.axis, r.fwd, r.half, r.divided, r.line, r.li, r.rank);
+    if (r.fwd.length) yield* addEdgeGeneral(r.from, r.to, r.axis, r.fwd, r.half, r.divided, r.line, r.li, r.rank);
     if (r.busOnly === 'fwd' && edges.length > n0) edges[edges.length - 1].busOnly = true;
     const n1 = edges.length;
-    if (r.back.length) addEdgeGeneral(r.to, r.from, r.axis, r.back, r.half, r.divided, r.line, r.li, r.rank);
+    if (r.back.length) yield* addEdgeGeneral(r.to, r.from, r.axis, r.back, r.half, r.divided, r.line, r.li, r.rank);
     if (r.busOnly === 'back' && edges.length > n1) edges[edges.length - 1].busOnly = true;
   }
   // Two edges from one node to the same next one (a service road whose ends were drawn onto its main road's junctions)
@@ -745,7 +774,7 @@ function* buildRoadNetworkSteps(sidewalks, obstacles) {
     const oneWay = edges.filter((e) => e.general && !e.divided && e.cand[0] <= 0); // lanes about its centreline
     const cells = new Map(); // 16 m cells -> the one-way edges passing within 4 m
     for (let i = 0; i < oneWay.length; i++) {
-      if (i % 300 === 299) yield 'oneWay';
+      if ((i & 15) === 15 && due()) yield 'oneWay';
       const e = oneWay[i];
       e.oneWay = i;
       for (let t = 0; t <= e.span; t += 8) {
@@ -777,9 +806,9 @@ function* buildRoadNetworkSteps(sidewalks, obstacles) {
     const partner = new Map(); // edge -> half width of the widest roadway running the other way on top of it
     const tested = new Set();
     for (const list of cells.values()) {
-      yield 'partners';
+      if (due()) yield 'partners';
       for (let i = 0; i < list.length; i++) {
-        if (i % 4 === 3) yield 'partners';
+        if ((i & 1) === 1 && due()) yield 'partners';
         for (let j = i + 1; j < list.length; j++) {
           const e = list[i];
           const f = list[j];
@@ -794,9 +823,10 @@ function* buildRoadNetworkSteps(sidewalks, obstacles) {
       }
     }
     for (const [e, other] of partner) {
-      yield 'partner';
+      if (due()) yield 'partner';
       // (a roadway with no room for its lanes there keeps them where they were, rather than the road being cut)
-      const lanes = e.cand.map((o) => o - e.cand[0] + 1.8).filter((o) => laneOpen(e.x0, e.z0, e.dx, e.dz, e.span, o, e.line, e.half));
+      const lanes = [];
+      for (const o of e.cand.map((o) => o - e.cand[0] + 1.8)) if (yield* laneOpen(e.x0, e.z0, e.dx, e.dz, e.span, o, e.line, e.half)) lanes.push(o);
       if (!lanes.length) continue;
       e.lanes = lanes;
       e.half += other;
@@ -811,12 +841,14 @@ function* buildRoadNetworkSteps(sidewalks, obstacles) {
   // Edges no vehicle could both reach and leave (dead ends, and roads reached only from them) are dropped once the
   // moves are known (7.); know them already, so that no road keeps clear of a dead one merging with it or forking off it
   {
+    yield 'live';
     const outsOf = new Map();
     for (const e of edges) {
       if (!outsOf.has(e.from)) outsOf.set(e.from, []);
       outsOf.get(e.from).push(e);
     }
-    const live = largestComponent(edges, (e) => (outsOf.get(e.to) || []).filter((f) => f.to !== e.from && e.dx * f.dx + e.dz * f.dz >= -0.5));
+    const live = yield* largestComponent(edges, (e) => (outsOf.get(e.to) || []).filter((f) => f.to !== e.from && e.dx * f.dx + e.dz * f.dz >= -0.5));
+    yield 'live';
     for (const e of edges) e.live = live.has(e);
   }
   const liveArm = (a) => !!((a.in && a.in.live) || (a.out && a.out.live));
@@ -829,7 +861,8 @@ function* buildRoadNetworkSteps(sidewalks, obstacles) {
   function* computeArms(list, only = null) {
     for (const n of only || nodes) n.arms = [];
     const ends = new Map(); // node -> the edge ends there, in the order the edges come
-    list.forEach((e, i) => {
+    for (let i = 0; i < list.length; i++) {
+      const e = list[i];
       for (const [n, role, ux, uz] of [[e.from, 'out', e.dx, e.dz], [e.to, 'in', -e.dx, -e.dz]]) {
         if (only && !only.has(n)) continue;
         if (role === 'out') e.outArm = null;
@@ -837,11 +870,12 @@ function* buildRoadNetworkSteps(sidewalks, obstacles) {
         if (!ends.has(n)) ends.set(n, []);
         ends.get(n).push({ e, role, ux, uz, order: 2 * i + (role === 'in' ? 1 : 0) });
       }
-    });
+      if ((i & 31) === 31 && due()) yield 'arms';
+    }
     const armed = (q) => (q.role === 'out' ? q.e.outArm : q.e.inArm);
     let armsDone = 0;
     for (const [n, at] of ends) {
-      if (++armsDone % 250 === 0) yield 'arms';
+      if (++armsDone && due()) yield 'arms';
       // arms in the order of their first edge end, each pointing along it
       const newArm = (q) => {
         const a = { ux: q.ux, uz: q.uz, half: 0, ave: false, in: null, out: null, order: q.order };
@@ -902,7 +936,11 @@ function* buildRoadNetworkSteps(sidewalks, obstacles) {
     const forks = leads.some((l) => n.arms.filter((a) => a.lead === l && liveArm(a)).length > 1);
     return leads.length === 2 && leads[0].ux * leads[1].ux + leads[0].uz * leads[1].uz < -0.82 && !forks;
   };
-  for (const n of nodes) if (n.general && !n.shape && bends(n)) n.shape = true;
+  let bendsSeen = 0;
+  for (const n of nodes) {
+    if (n.general && !n.shape && bends(n)) n.shape = true;
+    if ((++bendsSeen & 63) === 0 && due()) yield 'armed';
+  }
   // Where two roads leave a node within 20° of each other (they merge or fork there), how far out every lane of one
   // first keeps 3 m (a car's width and some) from every lane of the other
   const lanesOut = (a, r, out) => {
@@ -953,6 +991,7 @@ function* buildRoadNetworkSteps(sidewalks, obstacles) {
     return Math.max(ext > 0 ? Math.min(ext, 20) + CROSSWALK : 2, fork);
   }
   // nodes where grid and centreline roads meet: grid edges stop no closer than the centreline arms need either
+  yield 'armed';
   for (const e of edges) if (e.general) e.from.mixed = e.to.mixed = true;
 
   // Edges run between stop lines: past the intersection box and its crosswalk at both ends (grid edges by the box,
@@ -982,7 +1021,7 @@ function* buildRoadNetworkSteps(sidewalks, obstacles) {
   yield 'place';
   let placedN = 0;
   for (const e of edges) {
-    if (++placedN % 250 === 0) yield 'place';
+    if ((++placedN & 7) === 0 && due()) yield 'place';
     place(e);
   }
   yield 'placed';
@@ -993,10 +1032,16 @@ function* buildRoadNetworkSteps(sidewalks, obstacles) {
   // Paint describes the physical streets, including dead ends and roads AI traffic cannot circulate through
   // (mrdoob's 30096be). Snapshot their geometry before routing moves stop lines, drops edges and renumbers the
   // surviving junctions (`src` is the node itself, for what is only known later: its signal)
+  yield 'paint';
   const paintNodes = new Map(nodes.map((n, id) => [n, { id, x: n.x, z: n.z, shape: n.shape, src: n }]));
-  const paintEdges = edges.map(({ from, to, axis, x0, z0, sx, sz, dx, dz, rx, rz, span, len, half, lanes, h0, h1, b0, rank }) => ({
-    from: paintNodes.get(from), to: paintNodes.get(to), axis, x0, z0, sx, sz, dx, dz, rx, rz, span, len, half, lanes, h0, h1, b0, rank // (rank: the OSM class's, undefined on the downtown grid's own streets; js/road-paint.js keeps the centre line off local streets by it)
-  }));
+  yield 'paint';
+  const paintEdges = [];
+  for (const { from, to, axis, x0, z0, sx, sz, dx, dz, rx, rz, span, len, half, lanes, h0, h1, b0, rank } of edges) {
+    paintEdges.push({
+      from: paintNodes.get(from), to: paintNodes.get(to), axis, x0, z0, sx, sz, dx, dz, rx, rz, span, len, half, lanes, h0, h1, b0, rank // (rank: the OSM class's, undefined on the downtown grid's own streets; js/road-paint.js keeps the centre line off local streets by it)
+    });
+    if ((paintEdges.length & 127) === 0 && due()) yield 'paint';
+  }
 
   // 6. Movements at each intersection (no U-turns) and the lane each lane leads to, along obstacle-free curves:
   //    straight on, lane i keeps to lane i + k ahead, k chosen to use as many lanes there as possible with the least
@@ -1062,7 +1107,7 @@ function* buildRoadNetworkSteps(sidewalks, obstacles) {
   for (const e of edges) e.from.out.push(e);
   yield 'moves';
   for (const e of edges) {
-    yield 'move';
+    if (due()) yield 'move';
     const n = e.lanes.length;
     for (const f of e.to.out) {
       const uTurn = f.to === e.from || e.dx * f.dx + e.dz * f.dz < -0.5;
@@ -1073,6 +1118,7 @@ function* buildRoadNetworkSteps(sidewalks, obstacles) {
     // the straightest first: where a road forks, the branch going most nearly straight on keeps most of its lanes
     const ahead = (m) => e.dx * m.to.dx + e.dz * m.to.dz;
     for (const m of e.moves.slice().sort((p, q) => ahead(q) - ahead(p))) {
+      if (due()) yield 'move';
       const f = m.to;
       if (m.turn === 'L') link(e, m, 0, 0);
       else if (m.turn === 'R') link(e, m, n - 1, f.lanes.length - 1);
@@ -1096,6 +1142,7 @@ function* buildRoadNetworkSteps(sidewalks, obstacles) {
         for (let i = 0; i < n; i++) link(e, m, i, i + best);
       }
     }
+    if (due()) yield 'move';
     serveEveryLane(e);
   }
 
@@ -1212,7 +1259,7 @@ function* buildRoadNetworkSteps(sidewalks, obstacles) {
   const inTheWayOut = new Set();
   yield 'inTheWay';
   for (const e of edges) {
-    yield 'inTheWay';
+    if (due()) yield 'inTheWay';
     if (!e.squeezed || !e.from.shape || !inTheWay(e)) continue;
     while (e.len > 6 && inTheWay(e)) e.len = Math.max(5.5, e.len - 1);
     if (inTheWay(e)) inTheWayOut.add(e); // even so
@@ -1233,7 +1280,7 @@ function* buildRoadNetworkSteps(sidewalks, obstacles) {
     visited[root.id] = 1;
     const stack = [[root, 0]];
     while (stack.length) {
-      if (++sccSteps % 2000 === 0) yield 'scc';
+      if ((++sccSteps & 127) === 0 && due()) yield 'scc';
       const top = stack[stack.length - 1];
       const e = top[0];
       if (top[1] < e.moves.length) {
@@ -1259,7 +1306,7 @@ function* buildRoadNetworkSteps(sidewalks, obstacles) {
     comp[order[k].id] = c;
     let size = 0;
     while (stack.length) {
-      if (++sccSteps % 2000 === 0) yield 'scc';
+      if ((++sccSteps & 127) === 0 && due()) yield 'scc';
       const e = stack.pop();
       size++;
       for (const p of incoming[e.id]) {
@@ -1297,7 +1344,7 @@ function* buildRoadNetworkSteps(sidewalks, obstacles) {
   }
   yield 'serve';
   for (const e of edges) {
-    yield 'serve';
+    if (due()) yield 'serve';
     e.moves = e.moves.filter((m) => comp[m.to.id] === bestComp);
     serveEveryLane(e);
     // Lanes still leading nowhere (every curve out of them grazes a curb or obstacle): send them on to the nearest lane
@@ -1350,9 +1397,16 @@ function* buildRoadNetworkSteps(sidewalks, obstacles) {
   yield 'arms2';
   yield* computeArms(edges);
   yield 'sides';
-  for (const n of nodes) sidesAndGroups(n);
+  let sidesSeen = 0;
+  for (const n of nodes) {
+    sidesAndGroups(n);
+    if ((++sidesSeen & 31) === 0 && due()) yield 'sides';
+  }
   yield 'sidesDone';
+  yield 'sidesDone';
+  let sidesAt = 0;
   for (const e of edges) {
+    if ((++sidesAt & 255) === 0 && due()) yield 'sidesDone';
     e.inSide = e.inArm.side; // the side of e.to it arrives over
     e.outSide = e.outArm.side; // the side of e.from it leaves over
     e.axisIndex = e.inArm.group; // its right-of-way group at e.to
@@ -1361,7 +1415,10 @@ function* buildRoadNetworkSteps(sidewalks, obstacles) {
     e.clx = flip ? -e.rx : e.rx;
     e.clz = flip ? -e.rz : e.rz;
   }
+  yield 'sidesDone';
+  sidesAt = 0;
   for (const e of edges) {
+    if ((++sidesAt & 255) === 0 && due()) yield 'sidesDone';
     e.opposite = e.to.in.find((o) => o !== e && o.axisIndex === e.axisIndex && o.dx * e.dx + o.dz * e.dz < -0.7) || null;
   }
 
@@ -1383,7 +1440,9 @@ function* buildRoadNetworkSteps(sidewalks, obstacles) {
   const cityCrosswalks = new Map(); // px -> [[cx, cz, ux, uz, length, type, px]]
   for (const c of (TRAFFIC_DATA && TRAFFIC_DATA.crosswalks) || []) if (c[6]) (cityCrosswalks.get(c[6]) || cityCrosswalks.set(c[6], []).get(c[6])).push(c);
   let legsWith = 0, legsWithout = 0;
+  let crosswalkNodes = 0;
   for (const n of nodes) {
+    if ((++crosswalkNodes & 63) === 0 && due()) yield 'crosswalks';
     if (!n.signal) continue;
     n.crosswalk = new Array(n.sideCount).fill(false);
     const mapped = cityCrosswalks.get(SIGNAL_JUNCTIONS[n.sigJ].px) || [];
@@ -1411,7 +1470,7 @@ function* buildRoadNetworkSteps(sidewalks, obstacles) {
   // testing every edge for every crossing was a second of the build)
   const siteCells = new Map();
   for (let ei = 0; ei < edges.length; ei++) {
-    if (ei % 700 === 699) yield 'siteCells';
+    if ((ei & 31) === 31 && due()) yield 'siteCells';
     const e = edges[ei];
     const reach = e.half + 5 + 6;
     const ex = e.sx + e.dx * e.len, ez = e.sz + e.dz * e.len;
@@ -1427,7 +1486,7 @@ function* buildRoadNetworkSteps(sidewalks, obstacles) {
   const siteEdges = (site) => (siteCells.get(Math.floor(site.x / 64) * 100003 + Math.floor(site.z / 64)) || []).map((ei) => edges[ei]);
   let sitesDone = 0;
   for (const site of crossingSites) {
-    if (++sitesDone % 40 === 0) yield 'crossing';
+    if ((++sitesDone & 1) === 0 && due()) yield 'crossing';
     const stops = [];
     for (const e of siteEdges(site)) {
       if ((e.h0 || 0) > 2 || (e.h1 || 0) > 2 || e.len < 8) continue;
@@ -1463,21 +1522,28 @@ function* buildRoadNetworkSteps(sidewalks, obstacles) {
 }
 
 // The largest strongly connected set of `list` (a Set), going on from item e to the items next(e)
-function largestComponent(list, next) {
+function* largestComponent(list, next) {
   const index = new Map(list.map((e, i) => [e, i]));
-  const succ = list.map((e) => next(e).map((f) => index.get(f)).filter((j) => j !== undefined));
+  const succ = [];
+  for (let i = 0; i < list.length; i++) {
+    succ.push(next(list[i]).map((f) => index.get(f)).filter((j) => j !== undefined));
+    if ((i & 127) === 127 && due()) yield 'live';
+  }
   const pred = list.map(() => []);
-  succ.forEach((s, i) => {
-    for (const j of s) pred[j].push(i);
-  });
+  for (let i = 0; i < succ.length; i++) {
+    for (const j of succ[i]) pred[j].push(i);
+    if ((i & 255) === 255 && due()) yield 'live';
+  }
   // Kosaraju: finishing order going forwards, then components going backwards from the last finished
   const visited = new Uint8Array(list.length);
   const order = [];
+  let live = 0;
   for (let root = 0; root < list.length; root++) {
     if (visited[root]) continue;
     visited[root] = 1;
     const stack = [[root, 0]];
     while (stack.length) {
+      if ((++live & 255) === 0 && due()) yield 'live';
       const top = stack[stack.length - 1];
       if (top[1] < succ[top[0]].length) {
         const j = succ[top[0]][top[1]++];
@@ -1500,6 +1566,7 @@ function largestComponent(list, next) {
     comp[order[k]] = c;
     let size = 0;
     while (stack.length) {
+      if ((++live & 255) === 0 && due()) yield 'live';
       const i = stack.pop();
       size++;
       for (const p of pred[i]) {

@@ -166,6 +166,9 @@ function buildParkedCars(scene, network, options) {
   return r.value;
 }
 
+// (the late build's slice has run out: a loop yields at its next piece of work, js/late-build.js `lateDue`; never true outside the late build)
+const due = () => (window.CITY.lateDue ? window.CITY.lateDue() : false);
+
 function* buildParkedCarsSteps(scene, network, { patioColliders = [] } = {}) {
   const t0 = performance.now();
   const DATA = window.CITY.PARKED_CARS;
@@ -180,20 +183,23 @@ function* buildParkedCarsSteps(scene, network, { patioColliders = [] } = {}) {
 
   // 0. the rows, from the packed stalls
   const td = performance.now();
+  yield 'decode';
   let rows = decodeParkedCars(DATA);
+  yield 'decode';
   stats.decodeMs = Math.round((performance.now() - td) * 10) / 10;
 
   // 1. the tier's share: the cars with the lowest seeded order
   // (Q.parkedCars was sized on the detail map's ~11k cars; the bigger map's database holds more, so its tier keeps the same share)
   stats.cap = rows.length > DETAIL_MAP_CARS * 1.2 ? Math.round(Q.parkedCars * rows.length / DETAIL_MAP_CARS) : Q.parkedCars;
   if (rows.length > stats.cap) rows = rows.slice().sort((a, b) => a[F.order] - b[F.order]).slice(0, stats.cap);
+  yield 'decode';
 
   // 2. the audit: the lanes the traffic actually drives (road-network.js edges), the patios actually built
   const LG = 24, laneGrid = new Map();
   yield 'lanes';
   let edgesSeen = 0;
   for (const e of network?.edges || []) {
-    if (++edgesSeen % 800 === 0) yield 'lanes';
+    if ((++edgesSeen & 15) === 0 && due()) yield 'lanes';
     // (the lane lines from a little before the stop line back to the far end's: where a car could ever be)
     for (const o of e.lanes) {
       const ax = e.x0 + e.rx * o, az = e.z0 + e.rz * o, bx = ax + e.dx * e.span, bz = az + e.dz * e.span;
@@ -211,7 +217,7 @@ function* buildParkedCarsSteps(scene, network, { patioColliders = [] } = {}) {
   const cars = [];
   let rowsSeen = 0;
   for (const r of rows) {
-    if (++rowsSeen % 500 === 0) yield 'rows';
+    if ((++rowsSeen & 15) === 0 && due()) yield 'rows';
     const kind = KINDS[r[F.kind]];
     const spec = BODY_SPECS[kind];
     if (!spec) continue;
@@ -249,21 +255,25 @@ function* buildParkedCarsSteps(scene, network, { patioColliders = [] } = {}) {
   yield 'colliders';
   // 3. colliders: a turned box each, as tall as the body (the walkers & riders meet it, the car is stopped by it)
   const { boxCollider } = window.CITY.WorldCollision;
-  const colliders = cars.map((c) => {
+  const colliders = [];
+  for (const c of cars) {
     const col = boxCollider(c.cx, c.cz, c.hw, c.hl, c.yaw, 0, HEIGHT[c.kind] || 1.6, 'parkedCar');
     c.collider = col;
-    return col;
-  });
+    colliders.push(col);
+    if ((colliders.length & 63) === 0 && due()) yield 'colliders';
+  }
   stats.colliders = colliders.length;
 
   // 4. cells, for the instance picking and parkedAt
   const cells = new Map();
-  cars.forEach((c, i) => {
+  for (let i = 0; i < cars.length; i++) {
+    const c = cars[i];
     const k = Math.floor(c.cx / CELL) * 100003 + Math.floor(c.cz / CELL);
     let cell = cells.get(k);
     if (!cell) cells.set(k, (cell = { x: (Math.floor(c.cx / CELL) + 0.5) * CELL, z: (Math.floor(c.cz / CELL) + 0.5) * CELL, ids: [] }));
     cell.ids.push(i);
-  });
+    if ((i & 255) === 255 && due()) yield 'cells';
+  }
   // is (x, z) on a parked car (within pad)? (traffic.js: a swerve never goes there)
   function parkedAt(x, z, pad = 0.2) {
     for (let i = Math.floor((x - 6) / CELL); i <= Math.floor((x + 6) / CELL); i++) {
@@ -304,7 +314,9 @@ function* buildParkedCarsSteps(scene, network, { patioColliders = [] } = {}) {
       group.add(m);
       return m;
     };
-    meshes[kind] = { near: lod(buildCarGeometry(spec, true), !!Q.parkedShadows), far: lod(buildCarProxyGeometry(spec), false) };
+    const near = lod(buildCarGeometry(spec, true), !!Q.parkedShadows);
+    yield 'meshes';
+    meshes[kind] = { near, far: lod(buildCarProxyGeometry(spec), false) };
     const hw = Math.max(...spec.halfWidth.map((p) => p[1])) + spec.archFlare;
     shadowSize[kind] = [2 * hw + 0.33, spec.zFront - spec.zRear + 0.55, (spec.zFront + spec.zRear) / 2];
   }
@@ -322,7 +334,7 @@ function* buildParkedCarsSteps(scene, network, { patioColliders = [] } = {}) {
   yield 'matrices';
   let carsSeen = 0;
   for (const c of cars) {
-    if (++carsSeen % 1500 === 0) yield 'matrices';
+    if ((++carsSeen & 63) === 0 && due()) yield 'matrices';
     dummy.position.set(c.x, 0, c.z);
     dummy.rotation.set(0, c.yaw, 0);
     dummy.scale.set(1, 1, 1);

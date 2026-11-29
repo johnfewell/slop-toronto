@@ -12,6 +12,8 @@
 // The trails' asphalt surfaces (cycling.js) are cells of their own that stay at any distance.
 
 const { THREE, CROSSWALK, createRoadPaintMaterial, edgeY } = window.CITY;
+// (the late build's slice has run out: a loop yields at its next piece of work, js/late-build.js `lateDue`; never true outside the late build, nor in the tests)
+const due = () => (window.CITY.lateDue ? window.CITY.lateDue() : false);
 
 const WHITE = new THREE.Color(0xe6e2d6);
 const YELLOW = new THREE.Color(0xe0b12e); // Ontario's centre lines: yellow between opposing traffic
@@ -143,7 +145,7 @@ function* buildRoadPaintSteps(scene, network) {
 
   // Lines along every street as built (the network's paintEdges)
   for (const [e, back] of roadsOf(network.paintEdges || network.edges)) {
-    yield 'paint';
+    if (due()) yield 'paint';
     const firstLine = lines.length;
     // Lanes of both directions, measured to the right of e, left to right
     const lanes = e.lanes.map((o) => ({ o, dir: 1 }));
@@ -181,7 +183,7 @@ function* buildRoadPaintSteps(scene, network) {
   // Stop bars and crossings where the traffic stops: the routed network's edges and stop lines (the streets routing
   // dropped would paint second crossings over the same corners)
   for (const [e, back] of roadsOf(network.edges)) {
-    yield 'paint';
+    if (due()) yield 'paint';
     // Stop bars across the lanes arriving at a signalised junction's stop line, from the centre line (or median) to the
     // curb
     for (const f of back ? [e, back] : [e]) {
@@ -200,7 +202,7 @@ function* buildRoadPaintSteps(scene, network) {
   // The midblock crossings (network.midCrossings): a zebra curb to curb; at a pedestrian crossover the yield line of
   // "shark's teeth" across each approach a few metres before it, and at a midblock signal a stop bar
   for (const c of network.midCrossings || []) {
-    yield 'paint';
+    if (due()) yield 'paint';
     const e = c.stops[0].e;
     const s = c.stops[0].s;
     across(e, s, -c.half, c.half, CROSSWALK - 0.3, WHITE, 1.2, 0.5);
@@ -216,7 +218,7 @@ function* buildRoadPaintSteps(scene, network) {
   // a raised island (docs/road-medians.md). Ontario marks a gore with a solid white edge line and diagonal hatching
   // (a 0.2 m edge, 0.3 m bars every 1.6 m at 45 degrees to the gore's long side)
   for (const flat of (window.CITY.GEO && window.CITY.GEO.gores) || []) {
-    yield 'paint';
+    if (due()) yield 'paint';
     const ring = [];
     for (let i = 0; i + 1 < flat.length; i += 2) ring.push([flat[i], flat[i + 1]]);
     if (ring.length < 3) continue;
@@ -254,7 +256,7 @@ function* buildRoadPaintSteps(scene, network) {
   // At a simple bend, corresponding offset lines meet at a bounded mitre, without an intersection-sized gap
   // (line ends are [x, y, z])
   for (const roadsAtBend of bends.values()) {
-    yield 'paint';
+    if (due()) yield 'paint';
     if (roadsAtBend.length !== 2) continue;
     const [a, b] = roadsAtBend;
     const sign = a.end === b.end ? -1 : 1;
@@ -295,7 +297,7 @@ function* buildRoadPaintSteps(scene, network) {
 
   // Continue the same dash phase around bends, even when adjacent road edges point in opposite directions
   for (const line of lines) {
-    yield 'paint';
+    if (due()) yield 'paint';
     // an unmatched marking keeps its original gap instead of extending towards a curb at a sharp bend
     for (const end of [0, 1]) {
       if (!line.joins[end]) line.ends[end] = at(line.e, end ? line.e.len - 0.9 : 0.9, line.o);
@@ -303,7 +305,7 @@ function* buildRoadPaintSteps(scene, network) {
     line.len = Math.hypot(line.ends[1][0] - line.ends[0][0], line.ends[1][2] - line.ends[0][2]);
   }
   for (const root of lines) {
-    yield 'paint';
+    if (due()) yield 'paint';
     if (root.phase !== undefined) continue;
     root.phase = 0;
     root.flow = 1;
@@ -389,6 +391,7 @@ function* buildRoadPaintSteps(scene, network) {
   let vertices = 0;
   yield 'cells';
   for (const c of [...cells.values()].sort((p, q) => q.surface - p.surface)) {
+    // (a cell's arrays are copied into typed arrays a few at a time: a cell of paint was 30 to 60 ms on the phone profile)
     yield 'cell';
     const n = c.position.length / 3;
     const normal = new Float32Array(c.position.length);
@@ -396,10 +399,13 @@ function* buildRoadPaintSteps(scene, network) {
     const geometry = new THREE.BufferGeometry();
     geometry.setAttribute('position', new THREE.Float32BufferAttribute(c.position, 3));
     geometry.setAttribute('normal', new THREE.BufferAttribute(normal, 3));
+    yield 'cell';
     geometry.setAttribute('color', new THREE.Float32BufferAttribute(c.colors, 3));
     geometry.setAttribute('side', new THREE.Float32BufferAttribute(c.side, 2));
+    yield 'cell';
     geometry.setAttribute('paint', new THREE.Float32BufferAttribute(c.paint, 3));
     geometry.setIndex(n > 65535 ? new THREE.Uint32BufferAttribute(c.index, 1) : new THREE.Uint16BufferAttribute(c.index, 1));
+    yield 'cell';
     // bounds round the strips as the material may widen them
     let reach = 0;
     for (let i = 0; i < c.side.length; i += 2) reach = Math.max(reach, Math.hypot(c.side[i], c.side[i + 1]));
